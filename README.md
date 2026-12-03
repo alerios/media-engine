@@ -10,3 +10,7 @@ forks (recorders, analytics) receive a read-only copy of the audio.
 * Call-app protocol, media stream and SIP headers: see [docs/api/README.md](docs/api/README.md).
 
 See [AGENTS.md](AGENTS.md) for setup, commands and constraints.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
