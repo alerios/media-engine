@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- SIPp plays the router, leg C (UAS) with a handover: as uas_anchor_leg_c, but 3 s after the ACK it sends a
+     LATE-OFFER re-INVITE (no SDP) carrying X-Handover-Seq/-Id/-Node; the engine's 200 carries its
+     offer and this scenario answers in the ACK with the new handler's media port (-set newport N). The handlers' media is played by the test: the first SDP advertises `-set oldport N`. -->
+<scenario name="uas_anchor_leg_c_reinvite">
+  <Global variables="oldport,newport"/>
+  <Reference variables="oldport,newport"/>
+  <recv request="INVITE" crlf="true">
+    <action>
+      <ereg regexp="(.*)" search_in="hdr" header="From:" assign_to="frm"/>
+      <ereg regexp="sip:[^>;]*" search_in="hdr" header="Contact:" assign_to="ct"/>
+    </action>
+  </recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 180 Ringing
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTagC[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:router@[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <!-- the handler takes 1.5 s to answer: B's 100 Trying must not wait for it -->
+  <pause milliseconds="1500"/>
+
+  <!-- the handler answered: C is answered with the handler's SDP -->
+  <send retrans="500">
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTagC[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:router@[local_ip]:[local_port];transport=[transport]>
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=handler1 1 1 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [$oldport] RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+      a=fmtp:101 0-16
+      a=ptime:20
+      a=sendrecv
+    ]]>
+  </send>
+
+  <recv request="ACK" crlf="true" timeout="8000"></recv>
+
+  <!-- no pcap here: the test plays handler 1 and handler 2 itself, from the ports their SDPs name -->
+
+  <pause milliseconds="3000"/>
+
+  <send retrans="500">
+    <![CDATA[
+      INVITE [$ct] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:router@[local_ip]:[local_port]>;tag=[pid]SIPpTagC[call_number]
+      To: [$frm]
+      Call-ID: [call_id]
+      CSeq: 100 INVITE
+      Contact: <sip:router@[local_ip]:[local_port];transport=[transport]>
+      Max-Forwards: 70
+      X-Anchor-Id: aid-sipp-1
+      X-Handover-Seq: 2
+      X-Handover-Id: handler-2
+      X-Handover-Node: node-sipp
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <recv response="100" optional="true"></recv>
+  <recv response="200" crlf="true" timeout="5000"></recv>
+
+  <send>
+    <![CDATA[
+      ACK [$ct] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: <sip:router@[local_ip]:[local_port]>;tag=[pid]SIPpTagC[call_number]
+      To: [$frm]
+      Call-ID: [call_id]
+      CSeq: 100 ACK
+      Max-Forwards: 70
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=handover2 2 2 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [$newport] RTP/AVP 0 101
+      a=rtpmap:0 PCMU/8000
+      a=rtpmap:101 telephone-event/8000
+      a=fmtp:101 0-16
+      a=ptime:20
+      a=sendrecv
+    ]]>
+  </send>
+
+  <recv request="BYE" crlf="true" timeout="30000"></recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:router@[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+    ]]>
+  </send>
+</scenario>

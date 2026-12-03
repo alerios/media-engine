@@ -1,0 +1,313 @@
+asyncapi: 3.0.0
+info:
+  title: Call-app protocol
+  version: 1.0.0
+  description: |
+    The WebSocket the engine opens to a call app for every hosted call (the call-app protocol). The engine is the WebSocket client; the app is the server. Only `ws://`
+    URLs are supported.
+
+    Compatibility note: the wire is the jambonz application WebSocket protocol, so existing
+    apps written for it work unchanged. The engine offers the `ws.jambonz.org` subprotocol but does
+    not require the server to echo it (if the handshake fails with it, the engine retries without).
+    The error message type is therefore also named `jambonz:error`.
+
+    Every message is a JSON text frame with the envelope
+    `{type, msgid, call_sid, hook?, data}`. Frames over 1 MiB end the connection. Malformed
+    messages and unknown types are logged and ignored.
+
+    Request/response: `session:new` and `verb:hook` need an `ack` carrying the same `msgid`.
+    The `session:new` ack must arrive within `APP_ACK_TIMEOUT_MS` (default 4000 ms, at most
+    4500 ms, so a caller never waits long for a silent app); the `verb:hook` ack within 5 s. The `ack` `data` is the array of verbs (actions) the engine runs next
+    (`answer`, `listen`, `pause`, `hangup`, ...); the engine implements the subset it supports.
+    A late or missing `ack` is counted (`callapi_app_ack_timeouts_total`) and the call is
+    rejected or ended.
+
+    DTMF digits and `killAudio` do not travel on this socket: they are frames of the media stream
+    (see `media-stream.asyncapi.yaml`, channel `listen`). The `listen` verb's `passDtmf` controls
+    whether the engine sends DTMF there.
+defaultContentType: application/json
+channels:
+  app:
+    address: /app
+    description: |
+      The call-app socket. One connection per call; the URL is the call route's configured app
+      URL. The engine closes it (close frame) after the final `call:status` (`completed`).
+    messages:
+      sessionNew:
+        $ref: '#/components/messages/sessionNew'
+      verbHook:
+        $ref: '#/components/messages/verbHook'
+      ack:
+        $ref: '#/components/messages/ack'
+      callStatus:
+        $ref: '#/components/messages/callStatus'
+      command:
+        $ref: '#/components/messages/command'
+      error:
+        $ref: '#/components/messages/error'
+operations:
+  sendSessionNew:
+    action: send
+    channel:
+      $ref: '#/channels/app'
+    summary: New call; the app answers with an ack carrying the verbs (within APP_ACK_TIMEOUT_MS, default 4000 ms, max 4500 ms).
+    messages:
+      - $ref: '#/channels/app/messages/sessionNew'
+    reply:
+      channel:
+        $ref: '#/channels/app'
+      messages:
+        - $ref: '#/channels/app/messages/ack'
+  sendVerbHook:
+    action: send
+    channel:
+      $ref: '#/channels/app'
+    summary: An action hook fired (for example the listen stream closed); ack within 5 s.
+    messages:
+      - $ref: '#/channels/app/messages/verbHook'
+    reply:
+      channel:
+        $ref: '#/channels/app'
+      messages:
+        - $ref: '#/channels/app/messages/ack'
+  sendCallStatus:
+    action: send
+    channel:
+      $ref: '#/channels/app'
+    summary: Call state changes (in-progress, completed). Fire and forget.
+    messages:
+      - $ref: '#/channels/app/messages/callStatus'
+  sendError:
+    action: send
+    channel:
+      $ref: '#/channels/app'
+    summary: The engine could not run something the app asked for. Fire and forget.
+    messages:
+      - $ref: '#/channels/app/messages/error'
+  receiveAck:
+    action: receive
+    channel:
+      $ref: '#/channels/app'
+    summary: The app's reply to session:new or verb:hook.
+    messages:
+      - $ref: '#/channels/app/messages/ack'
+  receiveCommand:
+    action: receive
+    channel:
+      $ref: '#/channels/app'
+    summary: The app replaces the running verbs (redirect) while the call is up.
+    messages:
+      - $ref: '#/channels/app/messages/command'
+components:
+  messages:
+    sessionNew:
+      name: session:new
+      title: session:new
+      summary: Engine to app. A call arrived; needs an ack within APP_ACK_TIMEOUT_MS (default 4000 ms, max 4500 ms).
+      description: |
+        `call_status` is `trying`. `data.call_id` is the SIP Call-ID, the id the Calls REST API
+        uses for this call (`/v1/calls/{callId}`, percent-encoded). `data.sip.headers` carries the
+        INVITE headers; `Authorization`, `Proxy-Authorization` and the fork-auth header are
+        removed, and anchoring headers are removed when the INVITE came from an untrusted source
+        (see `sip-headers.md`). The ack data is the verb list.
+        `application_sid` is the app URL with path and query removed (scheme, host, port).
+        A first verb of `hangup` rejects the call with 480; the app then still receives
+        `call:status` `completed`.
+      payload:
+        $ref: '#/components/schemas/envelope'
+      examples:
+        - name: new call
+          payload:
+            type: session:new
+            msgid: 3c8f6d1e-5b0a-4f7e-9c64-0d6a7e2b1a11
+            call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            data:
+              call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+              direction: inbound
+              from: '"Alice" <sip:alice@example.com>;tag=1'
+              to: <sip:1234@example.com>
+              call_id: c1
+              call_status: trying
+              account_sid: media-engine-dev
+              originating_sip_ip: 192.0.2.10
+              application_sid: ws://app.example.com:8100
+              sip:
+                headers:
+                  Call-ID: c1
+    verbHook:
+      name: verb:hook
+      title: verb:hook
+      summary: Engine to app. An action hook fired; needs an ack within 5 s.
+      description: |
+        `hook` is the hook name from the verb (for `listen`, its `actionHook`), sent when the
+        media stream ends. `data` is the call state plus `reason`, the close reason and code of
+        the media stream (`"<reason> (<code>)"`). The ack carries the next verbs; an empty ack
+        ends the call.
+      payload:
+        $ref: '#/components/schemas/envelope'
+      examples:
+        - name: listen stream closed
+          payload:
+            type: verb:hook
+            msgid: 0f2b8c7a-61d4-4e39-b8a2-3e5d9c1f4a60
+            call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            hook: voicejev
+            data:
+              call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+              direction: inbound
+              from: '"Alice" <sip:alice@example.com>;tag=1'
+              to: <sip:1234@example.com>
+              call_id: c1
+              call_status: in-progress
+              account_sid: media-engine-dev
+              reason: closed by peer (1000)
+    ack:
+      name: ack
+      title: ack
+      summary: App to engine. Reply to session:new (within APP_ACK_TIMEOUT_MS, default 4000 ms, max 4500 ms) or verb:hook (within 5 s), same msgid.
+      description: |
+        `data` is an array of verbs (a single verb object is also accepted). Verbs are written
+        either flat (`{"verb": "listen", "url": ...}`) or keyed (`{"listen": {...}}`).
+        `listen` needs `url` (`ws://`; `wss://` is not supported yet) and a non-zero `sampleRate`
+        (default 8000; a multiple of 50 up to 96000 so a frame is 20 ms; 16000 for most speech
+        pipelines). Other `listen` fields: `bidirectionalAudio`
+        (`{enabled, streaming, sampleRate}`), `passDtmf` (default false), `actionHook`,
+        `metadata` (object whose fields are merged into the first media-stream frame).
+        An invalid first `listen` rejects the call with 480 and a `jambonz:error`.
+        An ack whose `msgid` matches no pending request is ignored.
+      payload:
+        $ref: '#/components/schemas/ackEnvelope'
+      examples:
+        - name: stream the call to a media socket
+          payload:
+            type: ack
+            msgid: 3c8f6d1e-5b0a-4f7e-9c64-0d6a7e2b1a11
+            data:
+              - verb: listen
+                url: ws://app.example.com:8100/media/TOKEN
+                sampleRate: 16000
+                bidirectionalAudio:
+                  enabled: true
+                  streaming: true
+                  sampleRate: 16000
+                passDtmf: true
+                actionHook: voicejev
+                metadata:
+                  dialogue: x
+        - name: hang up
+          payload:
+            type: ack
+            msgid: 0f2b8c7a-61d4-4e39-b8a2-3e5d9c1f4a60
+            data:
+              - verb: hangup
+    callStatus:
+      name: call:status
+      title: call:status
+      summary: Engine to app. Call state changed. No ack.
+      description: |
+        `data.call_status` is `in-progress` once the call is answered and `completed` when it
+        ends (the engine closes the socket afterwards).
+      payload:
+        $ref: '#/components/schemas/envelope'
+      examples:
+        - name: call ended
+          payload:
+            type: call:status
+            msgid: 9a4e1b30-2d58-4c7f-b6e1-7f03a85c2d94
+            call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            data:
+              call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+              direction: inbound
+              from: '"Alice" <sip:alice@example.com>;tag=1'
+              to: <sip:1234@example.com>
+              call_id: c1
+              call_status: completed
+              account_sid: media-engine-dev
+    command:
+      name: command
+      title: command
+      summary: App to engine. Replace the running verbs.
+      description: |
+        Only `command: redirect` with an array of verbs in `data` is supported; anything else is
+        answered with an error message. Redirecting stops a running media stream first.
+      payload:
+        $ref: '#/components/schemas/commandEnvelope'
+      examples:
+        - name: redirect to a new listen
+          payload:
+            type: command
+            command: redirect
+            queueCommand: false
+            msgid: 1d7c3e92-4a06-4b58-9f21-6c8e0a5b3d47
+            call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            data:
+              - verb: listen
+                url: ws://app.example.com:8100/other
+                sampleRate: 8000
+                actionHook: h2
+    error:
+      name: jambonz:error
+      title: jambonz:error
+      summary: Engine to app. The engine could not do what was asked. No ack.
+      description: |
+        `data.message` says what was wrong (an unsupported verb, an invalid `listen`, a stream
+        that failed to start, an unsupported command). The call usually ends afterwards.
+      payload:
+        $ref: '#/components/schemas/envelope'
+      examples:
+        - name: unsupported command
+          payload:
+            type: jambonz:error
+            msgid: 5b9d0c14-7e32-4a86-8c1f-2d4a6e8b0f13
+            call_sid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            data:
+              message: unsupported command or data (only redirect with an actions array)
+  schemas:
+    envelope:
+      type: object
+      required: [type, msgid, call_sid]
+      properties:
+        type:
+          type: string
+          description: Message type.
+        msgid:
+          type: string
+          description: UUID chosen by the sender; an ack echoes the request's msgid.
+        call_sid:
+          type: string
+          description: UUID the engine assigns to the call, constant for the connection.
+        hook:
+          type: string
+          description: Hook name (verb:hook only).
+        data:
+          description: Message-specific payload.
+    ackEnvelope:
+      type: object
+      required: [type, msgid]
+      properties:
+        type:
+          const: ack
+        msgid:
+          type: string
+        data:
+          type: array
+          items:
+            type: object
+    commandEnvelope:
+      type: object
+      required: [type, command, data]
+      properties:
+        type:
+          const: command
+        command:
+          const: redirect
+        queueCommand:
+          type: boolean
+        msgid:
+          type: string
+        call_sid:
+          type: string
+        data:
+          type: array
+          items:
+            type: object

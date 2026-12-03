@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- Handover negative: the handover target refuses the handover with 503. The D leg to the bot must stay up. -->
+<scenario name="uas_handover_target_503">
+  <recv request="INVITE" crlf="true"></recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 503 Service Unavailable
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTagN2[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <recv request="ACK" optional="true" timeout="5000" crlf="true"></recv>
+</scenario>

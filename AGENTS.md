@@ -1,0 +1,174 @@
+# media-engine
+
+Linux-only AI-native media engine: ONE Rust service (`call-engine`) that answers SIP calls and streams
+audio to a jambonz-style application (voice-jev `voice-app`). SIP signalling and RTP both run in-process on
+the rvoip core (`rvoip-sip` 0.5.1); see `docs/decisions/0002-rvoip-call-engine.md`.
+
+- Decision record: `docs/decisions/0002-rvoip-call-engine.md` (measurements, upstream PR list). 0001 is superseded.
+- API docs: `docs/api` (OpenAPI, AsyncAPI, SIP header reference); Swagger UI at `http://<host>:9001/docs`.
+- Runbook: `docs/runbooks/first-real-call.md`.
+
+## Layout
+
+```
+Cargo.toml, rust-toolchain.toml, deny.toml, .env.example
+crates/engine-{calls,stream,media,common}
+services/call-engine                    the engine: rvoip SIP+RTP, call control, bridge to the listen stream,
+                                        anchor (B/C relay), media forks (SIP dial-in and WebSocket), fork_token, calls_api
+tools/echo-app                          CI-only jambonz app + /echo media socket
+tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
+```
+
+- `engine-calls`: app socket (jambonz envelope), routes (`APP_ROUTES`), call actions; runs in-process behind the `CallControl` trait.
+- `engine-stream`: listen stream (media socket), playout buffer.
+- `engine-media`: only `resample` (rubato) remains; the crate name is kept for it.
+- `engine-common`: config, health/metrics, telemetry.
+
+## Setup
+
+- Rust via rustup (user-level); `rust-toolchain.toml` pins the exact version. `export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH`.
+- Tools: `cargo install cargo-deny --locked`; docker, sox and uv are expected on the PATH. sipp runs as a container (below).
+  baresip is NOT installed (needs sudo/apt); use sipp or another softphone for manual calls.
+- `cp .env.example .env` (gitignored). `.env` holds only engine settings: `SIP_BIND`, `SIP_ADVERTISE_IP`,
+  `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
+  `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below). An invalid `APP_ROUTES` makes the engine refuse to start.
+
+## Commands (all must pass; CI runs the same)
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+```
+
+## Global constraints
+
+- Linux only. Edition 2024. One service (`call-engine`) + `echo-app`; crates named `engine-*`.
+- Every dependency pinned exactly (`=x.y.z`) in `[workspace.dependencies]`; members use `workspace = true`.
+- Core: rvoip-sip with `default-features = false` and `perf-system-allocator` (drops rvoip's forced mimalloc global allocator).
+- TLS/FIPS: FIPS is DEFERRED until rvoip supports aws-lc-rs upstream. `deny.toml` allows `ring` (pulled in by rvoip via
+  rustls/jsonwebtoken/rcgen) and bans `openssl-sys`. The upstream PR list lives in ADR 0002. SIP TLS/SRTP are out of scope.
+- Heavy SIP (routing, security, NAT handling, scaling via a dispatcher, source filtering) is done by the SBC /
+  OpenSIPS / Kamailio router in front of the engine; the engine is a simple UAS per instance.
+- jambonz wire names are exact (app socket envelope `{type, msgid, call_sid, hook?, data}`; `session:new` needs `ack` within `APP_ACK_TIMEOUT_MS` (default 4000 ms, max 4500 ms), `verb:hook` within 5 s; media socket: JSON metadata text frame, then L16 LE mono 20 ms binary frames; DTMF text `{"event":"dtmf",...}`; `{"type":"killAudio"}`).
+- Addresses: rvoip binds RTP to `MEDIA_BIND_IP` (default: the `SIP_BIND` IP; must be local or `0.0.0.0`) and advertises
+  `SIP_ADVERTISE_IP` in Via/Contact/SDP (`media_public_addr` with port 0 keeps each call's RTP port). The advertised IP
+  may be off-host (EC2 Elastic IP, docker/k8s node IP). `SIP_BIND=0.0.0.0` with no `SIP_ADVERTISE_IP` advertises
+  127.0.0.1 and logs a warning.
+- RTP timeout: `RTP_TIMEOUT_SECS` (default 30, 0 = off) is enforced by the engine's own watchdog per call
+  (`engine::MediaWatch`), not by rvoip: rvoip's active-call media watchdogs are kept OFF because they ignore a peer hold
+  (a held call got BYE in SIPp) and any re-INVITE/UPDATE (a plain RFC 4028 session refresh too) disarms them for the
+  rest of the call. The engine polls `media_quality().packets_received` every 2 s and skips while the call is on hold;
+  hold = the peer's `RemoteCallOnHold`..`RemoteCallResumed` (peer SDP direction sendonly/inactive, routed by
+  `voip::Router` into a per-call flag) OR `SessionHandle::is_on_hold()` (local holds only; the engine never holds).
+  After T without new RTP it sends BYE and reports `EndReason::Timeout` (`rtp_timeouts_total`,
+  `rtp_timeouts_engine_total`); detection T..T+2 s after the last activity or held sample. RTP only (RTCP not counted).
+  A peer offering recvonly is not a hold in rvoip (it sends us nothing and is timed out). A lost `Resumed` event
+  leaves the flag set, which fails safe (that call is not timed out).
+- Shutdown: SIGTERM drains for at most 10 s in total (compose `stop_grace_period: 15s`): new INVITEs and setups still
+  waiting on the app get 503 (never 487, so the SBC fails them over), active calls get BYE. Hosted calls, anchored calls
+  and fork legs drain concurrently inside the same 10 s: an anchor B still setting up C gets 503 and C is cancelled,
+  live anchored calls get BYE on B and C, fork targets get BYE, and those BYEs are awaited until the 10 s run out. If the
+  SIP stack stops by itself, active calls are hung up and the process exits non-zero.
+- Audio: 20 ms packets, PCMU=0, PCMA=8, telephone-event 101 (rvoip hard-codes it: the SBC must normalise to PT 101), legs 8 kHz, stream rate from the action's `sampleRate` (16000 for voice-jev); playout buffer max 2 s, drop oldest.
+- Allocations (as measured, ADR 0002): rvoip's `AudioFrame` carries a `Vec<i16>`, so there is at least one heap allocation
+  per 20 ms frame in each direction. Our bridge additionally boxes a future per poll and allocates a silence `Vec` per
+  tick. On anchored calls the relay clones each frame into an `Arc<Vec>` when tapped, and the media fork allocates per
+  frame (`to_vec()` per stream in `dual`, the mixed `Vec` in `mono`). These are EN6 items; the old "pooled `BytesMut`,
+  no per-packet allocation" claim no longer holds.
+- Metrics (`:9001/metrics`): `rtp_packets_out_total` = playout audio frames sent to rvoip (not silence);
+  silence fill is counted in `rtp_silence_frames_out_total`.
+- Ports: SIP 5060 UDP+TCP, RTP UDP 20000-20999 (even), health/metrics 9001 (also serves `/docs`), Calls API
+  `127.0.0.1:9080` (bearer, on whenever `CALLS_API_TOKEN` is set), echo-app 8091, voice-app 8100, Decision Engine 8088.
+- Network exposure: SIP and RTP are public-facing (restrict sources in the SBC/router or security group). The
+  Calls API (9080) needs `Authorization: Bearer <CALLS_API_TOKEN>` and binds loopback by default; keep it loopback or
+  firewalled, it is a single shared token. The health/metrics port 9001 (`/healthz`, `/metrics`, `/docs`,
+  `/openapi.json`) is UNAUTHENTICATED and the code defaults bind `0.0.0.0` (`.env.example` uses `127.0.0.1`): keep it
+  private. WebSocket forks connect only where `FORK_URL_ALLOWLIST` allows (empty refuses them all). SSRF via app routes remains a concern only for the operator-supplied `APP_ROUTES` config; SIP callers
+  cannot choose the app URL.
+- Secrets: never commit; `.env` gitignored before creation; never log URL tokens, API keys or bearer headers.
+- Out of scope: TLS/SRTP/FIPS (deferred), Calls REST beyond the documented endpoints, SIPREC, speech-gateway, ECS, Valkey, transfer.
+
+## Media anchoring, forks and the Calls API
+
+Opt-in: with `ANCHOR_NEXT_HOP_URI` unset no INVITE is anchored and fork dial-ins are refused 404; every INVITE takes the
+`APP_ROUTES` path, with two changes that apply to ALL hosted calls: routing by the Request-URI user first (below), and
+`X-Anchor-*` / `X-Fork-*` / `X-Handover-*` headers removed unless the source is in `ANCHOR_TRUSTED_SOURCES`. The header
+names are configurable (`SIP_HDR_*`); see `docs/api/sip-headers.md` for the full reference, claims and check order.
+
+- Roles by incoming INVITE: `X-Fork-Auth` = fork dial-in; `X-Fork-Allow` (with `X-Anchor-Id`) = anchored leg B; otherwise
+  the hosted route. The engine originates leg C to `ANCHOR_NEXT_HOP_URI` (`X-Anchor-Id`, `X-Anchor-Return`) only after
+  B's 100 Trying (rvoip Timer-100 at 200 ms; C goes out 250 ms after B arrived), and answers B only after C is answered.
+  A refused or failed C fails B with 502 at once (504 if C is unanswered after 10 s). A re-INVITE on C (late offer,
+  `X-Handover-Seq/-Id/-Node`) re-points the far side only; B never moves.
+- Env: `ANCHOR_NEXT_HOP_URI` (e.g. `sip:<router-host>:5060`); `ANCHOR_TRUSTED_SOURCES` (REQUIRED with it: addresses or
+  CIDRs that may open an anchor B leg and whose headers reach hosted apps; empty = fail closed, 403, startup error);
+  `FORK_TOKEN_KEY` (HS256; SECRET, at least 32 bytes or the engine refuses to start, empty = every dial-in 503);
+  `FORK_TOKEN_CLAIM_ANCHOR` / `FORK_TOKEN_CLAIM_FORK`; `FORK_URL_ALLOWLIST` (empty = REST forks refused);
+  `CALLS_API_BIND` (default `127.0.0.1:9080`) and `CALLS_API_TOKEN` (SECRET; the Calls API is on whenever it is set).
+  Put the secrets in the gitignored `.env` or the shell, never in a committed file; `.env.example` holds placeholders only.
+- `APP_ROUTES` keys are matched against the Request-URI user, then the To user, then `*`, for every hosted call (a B2BUA
+  retry leg carries the target in the Request-URI and keeps the dialled number in To).
+- Fork dial-in check order (each failure has its code and `fork_denied_total{reason}`): token signature/exp 401, scope and
+  every m-line `recvonly` 488, anchor id anchored live here 404, fork id on the call's allowlist 403, source = the entry's
+  `expected_source` 403, 5 attaches per minute per anchored call 429, `jti` unused 401. `dual` = two `sendonly` streams
+  labelled `caller` (from B) and `handler` (to the caller, from C); `mono` = one mixed stream.
+- Calls API: REST under `/v1/calls` (lookup by `?anchorId=`, hangup, forks), bearer-authenticated; documented in
+  `docs/api/openapi.json` and served with Swagger UI on the health port.
+- If UDP 5060 is taken on your machine, set `E2E_SIP_PORT` (for example `E2E_SIP_PORT=15060`).
+- rvoip is pinned to the fork `alerios/rvoip` (`[patch.crates-io]`, one `rev` for all 16 crates; `deny.toml` allows that
+  git source only). Bump all 16 together.
+- Never log tokens: the fork-auth header and `Authorization` are stripped from the headers handed to hosted apps.
+- Re-INVITEs: only leg C consumes them (handover); on hosted calls and B legs rvoip answers them and the engine ignores
+  the signal (debug log only).
+
+## SIPp tests and load tooling
+
+SIPp-based tests are `#[ignore]`d. They run SIPp as the docker image `media-engine-sipp:dev` (host network, CAP_NET_RAW):
+
+```
+docker compose -f deploy/compose/docker-compose.yml --profile e2e build sipp   # builds media-engine-sipp:dev
+SIPP=1 cargo test -p call-engine --test sipp -- --ignored
+SIPP=1 cargo test -p call-engine --test audio_tap -- --ignored --nocapture
+```
+
+`tests/load/` holds the load-test tooling (`load_ladder.sh`, `sipp_ssh.sh`, `collect.py`); its Python tests run with
+`python3 -I -m unittest discover -s tests/load -p test_collect.py`.
+
+The API docs (`docs/api`: AsyncAPI files, SIP header reference, index) have Python tests that need PyYAML:
+`python3 -I -m unittest discover -s tests/docs`.
+
+## End-to-end echo call
+
+```
+bash tests/e2e/echo_call.sh          # CI default: SIP on UDP 5060
+E2E_SIP_PORT=15060 bash tests/e2e/echo_call.sh   # when UDP 5060 is taken
+NO_BUILD=1 E2E_SIP_PORT=15060 bash tests/e2e/echo_call.sh   # reuse the already built media-engine:dev image
+```
+
+Builds `deploy/compose/Dockerfile`, starts the stack (host network, `--profile echo`), runs `tests/sipp/uac_dtmf.xml`
+and asserts on `:9001/metrics`. If UDP 5060 is taken, set `E2E_SIP_PORT` (for example 15060).
+Regenerate the SIPp pcaps with `python3 tests/sipp/pcap/make_tone_pcap.py`.
+
+## End-to-end anchoring and forks
+
+```
+NO_BUILD=1 E2E_SIP_PORT=15060 bash tests/e2e/anchor_fork_e2e.sh   # prints PASS 7/7
+```
+
+SIPp plays the router (leg B in, leg C out, with a re-INVITE handover), a SIP dial-in fork uses a token signed by the
+script, a REST WebSocket fork goes to `tests/e2e/anchor_fork/ws_sink.py`, `DELETE /v1/calls/{id}` ends everything, and a
+call from an untrusted source (127.0.0.2) must reach echo-app without `X-Anchor-*`. The fork token key and the Calls API
+token are generated per run and never printed. Needs the SIPp image (built unless `NO_BUILD=1`) and free TCP 9001, 9080,
+8091, 18765 and UDP 15291-15294 (`ROUTER_PORT`, `SINK_PORT` override).
+
+## End-to-end with voice-jev
+
+```
+NO_BUILD=1 E2E_SIP_PORT=15060 DECISION_PROFILE=gemini-default TTS_PROVIDER=cloudflare \
+  bash tests/e2e/run_voicejev_local.sh   # wraps tests/e2e/voicejev_call.sh; real vendor keys from voice-jev's .env
+```
+
+Needs a voice-jev checkout (`VOICE_JEV_DIR`, default `../voice-jev`) with its own `.env` for the vendor keys.
+If `docker build` has no DNS, build the engine image with `--network host`, then use `NO_BUILD=1`.

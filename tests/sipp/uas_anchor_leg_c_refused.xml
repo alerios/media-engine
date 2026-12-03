@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- SIPp plays the router, leg C (UAS): refuses the engine's INVITE with 403 (e.g. the call is not
+     awaiting C, or no handler). The engine must then fail B at once, not after its C timeout. -->
+<scenario name="uas_anchor_leg_c_refused">
+  <recv request="INVITE" crlf="true"></recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 403 Forbidden
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTagC[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <recv request="ACK" crlf="true"></recv>
+</scenario>

@@ -1,0 +1,9 @@
+/target
+.env
+*.pcap
+!tests/sipp/pcap/*.pcap
+tests/sipp/.gen/
+tests/load/results/
+__pycache__/
+.superpowers/
+.claude/

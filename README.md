@@ -1,0 +1,12 @@
+# media-engine
+
+A Linux media engine written in Rust: it answers SIP calls and streams their audio to a call
+app over WebSockets (the call-app protocol, see the compatibility note in [docs/api](docs/api/call-app-protocol.asyncapi.yaml)), and can anchor calls so media
+forks (recorders, analytics) receive a read-only copy of the audio.
+
+## API
+
+* Calls REST API: Swagger UI at `http://<host>:9001/docs` once the engine runs.
+* Call-app protocol, media stream and SIP headers: see [docs/api/README.md](docs/api/README.md).
+
+See [AGENTS.md](AGENTS.md) for setup, commands and constraints.

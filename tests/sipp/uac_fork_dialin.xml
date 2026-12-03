@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- SIPp plays a fork target (recorder) tagging in to an anchored call (call-engine as the fork front door):
+     INVITE with X-Fork-Auth (the router-issued token) and two recvonly m-lines labelled
+     caller / handler. The m-lines point at ports the test listens on (`-set p1`, `-set p2`), so the
+     test counts the engine's RTP per stream. Expects 200 with two sendonly streams, ACK, then the
+     engine's BYE when the call ends.
+     `-set tok <jwt>` `-set aid <id>` `-set p1 <port>` `-set p2 <port>`. -->
+<scenario name="uac_fork_dialin">
+  <Global variables="tok,aid,p1,p2"/>
+  <Reference variables="tok,aid,p1,p2"/>
+  <send retrans="500">
+    <![CDATA[
+      INVITE sip:fork@[remote_ip]:[remote_port] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: rec1 <sip:rec1@[local_ip]:[local_port]>;tag=[pid]SIPpTagObs[call_number]
+      To: <sip:fork@[remote_ip]:[remote_port]>
+      Call-ID: [call_id]
+      CSeq: 1 INVITE
+      Contact: sip:rec1@[local_ip]:[local_port]
+      Max-Forwards: 70
+      X-Anchor-Id: [$aid]
+      X-Fork-Id: rec1
+      X-Fork-Type: recorder
+      X-Fork-Streams: dual
+      X-Fork-Auth: [$tok]
+      Content-Type: application/sdp
+      Content-Length: [len]
+
+      v=0
+      o=rec1 53655765 2353687637 IN IP[local_ip_type] [local_ip]
+      s=-
+      c=IN IP[media_ip_type] [media_ip]
+      t=0 0
+      m=audio [$p1] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+      a=ptime:20
+      a=label:caller
+      a=recvonly
+      m=audio [$p2] RTP/AVP 0
+      a=rtpmap:0 PCMU/8000
+      a=ptime:20
+      a=label:handler
+      a=recvonly
+    ]]>
+  </send>
+
+  <recv response="100" optional="true"></recv>
+  <recv response="200" rtd="true" timeout="5000"></recv>
+
+  <send>
+    <![CDATA[
+      ACK sip:fork@[remote_ip]:[remote_port] SIP/2.0
+      Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+      From: rec1 <sip:rec1@[local_ip]:[local_port]>;tag=[pid]SIPpTagObs[call_number]
+      To: <sip:fork@[remote_ip]:[remote_port]>[peer_tag_param]
+      Call-ID: [call_id]
+      CSeq: 1 ACK
+      Max-Forwards: 70
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <!-- The engine BYEs the fork target when the call ends. -->
+  <recv request="BYE" timeout="20000"></recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+</scenario>

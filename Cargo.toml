@@ -1,0 +1,76 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/engine-media",
+  "crates/engine-stream",
+  "crates/engine-calls",
+  "crates/engine-common",
+  "services/call-engine",
+  "tools/echo-app",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+tokio = { version = "=1.54.1", features = ["full"] }
+tokio-util = { version = "=0.7.20", features = ["rt"] }
+axum = "=0.8.9"
+# OpenAPI 3.1 for the Calls API; Swagger UI is embedded (`vendored`, no download at build time).
+utoipa = "=6.0.0"
+utoipa-swagger-ui = { version = "=10.0.2", features = ["axum", "vendored"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+# wss for WebSocket media forks: rustls with the aws-lc-rs provider, chosen explicitly in code
+# (`ws_fork`), never the process default; webpki roots.
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "=1.0.12"
+reqwest = { version = "=0.13.5", default-features = false }
+rubato = "=5.1.0"
+dashmap = "=6.2.1"
+serde_json = "=1.0.154"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["json", "env-filter"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
+thiserror = "=2.0.21"
+anyhow = "=1.0.105"
+futures-util = "=0.3.34"
+url = "=2.5.9"
+# Fork tokens (HS256 JWT, hand-rolled verify): RustCrypto only, no ring/openssl.
+hmac = "=0.13.0"
+sha2 = "=0.11.2"
+base64 = "=0.22.1"
+subtle = "=2.6.1"
+# rvoip SIP+media core (ADR 0002). No codec features: PCMU/PCMA/telephone-event are always built in.
+# `perf-system-allocator` only forwards `rvoip-infra-common/no-global-allocator` (drops rvoip's forced mimalloc global allocator).
+rvoip-sip = { version = "=0.5.1", default-features = false, features = ["perf-system-allocator"] }
+
+engine-common = { path = "crates/engine-common" }
+engine-media = { path = "crates/engine-media" }
+engine-stream = { path = "crates/engine-stream" }
+engine-calls = { path = "crates/engine-calls" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# rvoip fork (multi-stream answers, ADR 0002 follow-up). The ONE place the fork revision is set:
+# bump `rev` here (and nowhere else) when the fork moves. Every rvoip crate in the lock is patched
+# so the whole rvoip graph comes from the same checkout.
+[patch.crates-io]
+rvoip-audio-send-queue = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-auth-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-codec-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-core-traits = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-ice-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-infra-common = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-media-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-rtp-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-sip = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-sip-core = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-sip-dialog = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-sip-proxy = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-sip-registrar = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-sip-transport = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }
+rvoip-vcon = { git = "https://github.com/alerios/rvoip", rev = "2df93d20f788054d1b1e80c42ebc40c61bd4c9f0" }

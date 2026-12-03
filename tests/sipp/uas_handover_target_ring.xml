@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- Handover negative: the handover target rings and never answers; the caller hangs up between the
+     Handover API's 202 and this 200. the router must CANCEL this INVITE. -->
+<scenario name="uas_handover_target_ring">
+  <recv request="INVITE" crlf="true"></recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 180 Ringing
+      [last_Via:]
+      [last_From:]
+      [last_To:];tag=[pid]SIPpTagN2[call_number]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Contact: <sip:n2@[local_ip]:[local_port];transport=[transport]>
+      Content-Length: 0
+    ]]>
+  </send>
+
+  <recv request="CANCEL" crlf="true" timeout="60000"></recv>
+
+  <send>
+    <![CDATA[
+      SIP/2.0 200 OK
+      [last_Via:]
+      [last_From:]
+      [last_To:]
+      [last_Call-ID:]
+      [last_CSeq:]
+      Content-Length: 0
+    ]]>
+  </send>
+
+</scenario>

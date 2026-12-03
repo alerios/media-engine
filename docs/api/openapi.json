@@ -1,0 +1,737 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Calls API",
+    "description": "Active calls, hangup and media forks. Every `/v1` route needs `Authorization: Bearer <CALLS_API_TOKEN>`; the API is on only when `CALLS_API_TOKEN` is set (default bind 127.0.0.1:9080). `/healthz` and `/metrics` are on the health port (default 9001); this document and its UI are served there too, unauthenticated. Any route answers 405 `method_not_allowed` for a method it does not support, and 404 `not_found` for an unknown path, after the token check.",
+    "license": {
+      "name": ""
+    },
+    "version": "1"
+  },
+  "paths": {
+    "/healthz": {
+      "servers": [
+        {
+          "url": "http://{host}:9001",
+          "variables": {
+            "host": {
+              "default": "127.0.0.1"
+            }
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness of the process.",
+        "operationId": "healthz_doc",
+        "responses": {
+          "200": {
+            "description": "Plain text `ok`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "servers": [
+        {
+          "url": "http://{host}:9001",
+          "variables": {
+            "host": {
+              "default": "127.0.0.1"
+            }
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Prometheus text metrics.",
+        "operationId": "metrics_doc",
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/calls": {
+      "servers": [
+        {
+          "url": "http://{host}:9080",
+          "variables": {
+            "host": {
+              "default": "127.0.0.1"
+            }
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Active calls, hosted and anchored.",
+        "operationId": "list_calls",
+        "parameters": [
+          {
+            "name": "anchorId",
+            "in": "query",
+            "description": "Keep only anchored calls with this anchor id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The active calls.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Call"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/calls/{callId}": {
+      "servers": [
+        {
+          "url": "http://{host}:9080",
+          "variables": {
+            "host": {
+              "default": "127.0.0.1"
+            }
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "One call.",
+        "operationId": "get_call",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Call"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path segment could not be decoded (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such call (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Hang up: BYE on every leg, forks closed.",
+        "operationId": "delete_call",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "BYE sent on every leg; the call's forks are closed."
+          },
+          "400": {
+            "description": "The path segment could not be decoded (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such call, or it is already ending (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/calls/{callId}/forks": {
+      "servers": [
+        {
+          "url": "http://{host}:9080",
+          "variables": {
+            "host": {
+              "default": "127.0.0.1"
+            }
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "forks"
+        ],
+        "summary": "The call's media forks, SIP dial-in and WebSocket.",
+        "operationId": "list_forks",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The call's forks (a hosted call has none).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Fork"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path segment could not be decoded (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such call (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "forks"
+        ],
+        "summary": "Start a WebSocket push media fork of an anchored call.",
+        "description": "The engine connects to `url` and pushes the call's audio one way: first a text frame of JSON metadata `{callId, forkId, anchorId, streams, sampleRate, encoding: \"L16\", channels, metadata}`, then binary frames of L16 little-endian PCM, 20 ms each. `mono` mixes caller and handler; `dual` interleaves two channels (channel 0 the caller side, channel 1 the handler side). Frames sent by the target are ignored. The connect has a 5 s timeout and there is no reconnect. The fork is closed with code 1000 when the call ends or on DELETE; a remote close marks it `closed`, an error `failed`.\n\nSSRF guard (`FORK_URL_ALLOWLIST`, comma-separated hostnames, IPs or CIDRs): a hostname in the URL must be listed, and every address it resolves to must be allowlisted too (an IP/CIDR entry); an IP-literal host must match a listed IP or CIDR. Ports are not restricted. An empty list refuses every fork with 403. The URL's query string and userinfo are never echoed or logged: `target` is `scheme://host[:port]/path`.",
+        "operationId": "start_fork",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The fork target. Unknown fields are refused. The body is at most 16 KiB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WsForkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The fork, in state `connecting`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Fork"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body or URL (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The URL is not allowed by `FORK_URL_ALLOWLIST` (`url_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such call (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A hosted call, or the call is not up (`fork_unsupported`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The call already has 4 live forks of any kind, SIP or WebSocket (`too_many_forks`). SIP dial-in forks are not capped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/v1/calls/{callId}/forks/{forkId}": {
+      "servers": [
+        {
+          "url": "http://{host}:9080",
+          "variables": {
+            "host": {
+              "default": "127.0.0.1"
+            }
+          }
+        }
+      ],
+      "delete": {
+        "tags": [
+          "forks"
+        ],
+        "summary": "Stop a fork: close the WebSocket, or send BYE to the SIP fork target.",
+        "operationId": "delete_fork",
+        "parameters": [
+          {
+            "name": "callId",
+            "in": "path",
+            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "forkId",
+            "in": "path",
+            "description": "The fork's id, as returned when it was listed or started.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The fork is being stopped."
+          },
+          "400": {
+            "description": "A path segment could not be decoded (`invalid_request`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such call, or no such active fork (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Call": {
+        "type": "object",
+        "description": "A call (documentation schema of the JSON the API returns).",
+        "required": [
+          "callId",
+          "kind",
+          "since",
+          "legs",
+          "forks"
+        ],
+        "properties": {
+          "anchorId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Anchored calls only."
+          },
+          "callId": {
+            "type": "string",
+            "description": "The call's SIP Call-ID. For hosted calls, the `call_id` the call app receives in\n`session:new`. Percent-encode it when used in a path."
+          },
+          "forks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fork"
+            }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CallKindDoc"
+          },
+          "legs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Leg"
+            },
+            "description": "A hosted call has leg `A` (caller); an anchored call has `B` (caller) and `C` (handler)."
+          },
+          "since": {
+            "type": "string",
+            "description": "RFC 3339, UTC."
+          }
+        }
+      },
+      "CallKindDoc": {
+        "type": "string",
+        "enum": [
+          "hosted",
+          "anchored"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "description": "The error body of every non-2xx response.",
+        "required": [
+          "error",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string",
+            "description": "`unauthorized`, `not_found`, `method_not_allowed`, `invalid_request`, `url_not_allowed`,\n`fork_unsupported` or `too_many_forks`."
+          }
+        }
+      },
+      "Fork": {
+        "type": "object",
+        "description": "A media fork.",
+        "required": [
+          "forkId",
+          "kind",
+          "state",
+          "since"
+        ],
+        "properties": {
+          "forkId": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ForkKindDoc"
+          },
+          "since": {
+            "type": "string",
+            "description": "RFC 3339, UTC."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ForkStateDoc"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "WebSocket forks only: `scheme://host[:port]/path` (no query string or userinfo).",
+            "example": "wss://recorder.example.com/audio"
+          }
+        }
+      },
+      "ForkKindDoc": {
+        "type": "string",
+        "enum": [
+          "sip",
+          "websocket"
+        ]
+      },
+      "ForkStateDoc": {
+        "type": "string",
+        "enum": [
+          "connecting",
+          "active",
+          "closed",
+          "failed"
+        ]
+      },
+      "Leg": {
+        "type": "object",
+        "description": "One leg of a call.",
+        "required": [
+          "leg",
+          "role",
+          "state"
+        ],
+        "properties": {
+          "leg": {
+            "type": "string",
+            "example": "A"
+          },
+          "role": {
+            "type": "string",
+            "example": "caller"
+          },
+          "state": {
+            "type": "string",
+            "example": "up"
+          }
+        }
+      },
+      "StreamsDoc": {
+        "type": "string",
+        "description": "`streams` of a WebSocket fork.",
+        "enum": [
+          "dual",
+          "mono"
+        ]
+      },
+      "WsForkRequest": {
+        "type": "object",
+        "description": "`POST /v1/calls/{callId}/forks` body.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "metadata": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Echoed in the metadata frame; an object, at most 4 KiB serialised."
+          },
+          "sampleRate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "8000 (default) or 16000.",
+            "default": 8000,
+            "enum": [
+              8000,
+              16000
+            ]
+          },
+          "streams": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StreamsDoc",
+                "description": "`dual` (default) or `mono`."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "dual"
+          },
+          "url": {
+            "type": "string",
+            "description": "The fork target: `ws://` or `wss://`. Must satisfy `FORK_URL_ALLOWLIST`.",
+            "example": "wss://recorder.example.com/audio"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

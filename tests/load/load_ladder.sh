@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Load ladder: SIPp calls (voicejev scenario, yes-book-it clip) through the engine into voice-app, one step per
+# concurrency N. For every step: SIPp `-l N -r max(N/10,1) -m 3N`, metrics scraped before/after, `docker stats`
+# and `pidstat -h -u -r` sampled while it runs, voice-app call logs copied, then tests/load/collect.py judges it.
+#
+#   bash tests/load/load_ladder.sh [options] <provider> [steps...]      steps default: 10 25 50 100 200
+#   e.g. TTS_PROVIDER=mock E2E_SIP_PORT=15060 bash tests/load/load_ladder.sh mock-confirm-yes 5 10 25
+#
+# Options:  --no-stack                 the engine, voice-app and Decision Engine are already running (EC2 rig);
+#                                      nothing is started or stopped
+#           --stop-at-first-fail       stop at the first failing step (default)
+#           --no-stop-at-first-fail    run every step
+#           --pass 1|2                 criteria set for collect.py (Pass 2 allows 1.5 s speech end -> decision p95)
+# Environment (defaults are the local single-host values):
+#   SIPP_TARGET=127.0.0.1:${E2E_SIP_PORT:-5060}   where SIPp sends INVITEs (call-engine host:port)
+#   SIPP_LOCAL_IP=127.0.0.1                       -i / -mi of SIPp (the load generator's private IP on the rig)
+#   SIPP_SSH=                                     user@loadgen: run sipp natively there over ssh instead of the
+#                                                 local compose container (repo checkout at SIPP_REMOTE_DIR, needs
+#                                                 sipp with pcap support and CAP_NET_RAW; untested, see docs)
+#   ENGINE_METRICS_HOST=127.0.0.1                 call-engine health/metrics (port 9001) is scraped on it
+#   VOICEAPP_METRICS_URL=http://127.0.0.1:8100/metrics
+#   CALLS_DIR                                     voice-app's call logs (a local dir; local default: <work>/calls)
+#   LOAD_RESULTS_DIR                              default tests/load/results/<timestamp> (gitignored)
+#   VOICE_JEV_DIR=../voice-jev   TTS_PROVIDER=mock   DECISION_PROFILE (defaults to <provider>)   DECIDE_MAX_INFLIGHT
+#   STEP_PIDSTAT_SECS=1                           pidstat interval
+# Safety: only starts and kills its own processes; compose project media-engine-e2e only; never touches other containers.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+ROOT="$PWD"
+source "$ROOT/tests/load/sipp_ssh.sh"
+
+STACK=1; STOP_FIRST=1; PASS_NO=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-stack) STACK=0 ;;
+    --stop-at-first-fail) STOP_FIRST=1 ;;
+    --no-stop-at-first-fail) STOP_FIRST=0 ;;
+    --pass) PASS_NO="${2:?--pass needs 1 or 2}"; shift ;;
+    -h|--help) sed -n 2,28p "$0"; exit 0 ;;
+    --*) echo "unknown option $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+  shift
+done
+PROVIDER="${1:?usage: load_ladder.sh [options] <provider> [steps...]}"; shift
+STEPS="${*:-10 25 50 100 200}"
+for s in $STEPS; do case "$s" in ''|*[!0-9]*|0) echo "bad step '$s'" >&2; exit 2 ;; esac; done
+
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+E2E_SIP_PORT="${E2E_SIP_PORT:-5060}"
+SIPP_TARGET="${SIPP_TARGET:-127.0.0.1:${E2E_SIP_PORT}}"
+SIPP_LOCAL_IP="${SIPP_LOCAL_IP:-127.0.0.1}"
+ENGINE_METRICS_HOST="${ENGINE_METRICS_HOST:-127.0.0.1}"
+VOICEAPP_METRICS_URL="${VOICEAPP_METRICS_URL:-http://127.0.0.1:8100/metrics}"
+STEP_PIDSTAT_SECS="${STEP_PIDSTAT_SECS:-1}"
+CLIP=yes-book-it
+TS="$(date +%Y%m%d-%H%M%S)"
+RESULTS="${LOAD_RESULTS_DIR:-$ROOT/tests/load/results/$TS}"
+mkdir -p "$RESULTS"
+WORK="${E2E_WORK_DIR:-$(mktemp -d)}"; mkdir -p "$WORK"
+CALLS_DIR="${CALLS_DIR:-$WORK/calls}"; mkdir -p "$CALLS_DIR"
+COMPOSE=(docker compose -p media-engine-e2e -f deploy/compose/docker-compose.yml --profile e2e)
+ENGINE_SVCS="call-engine:9001"
+STATUS=0; PIDS=(); BG=()
+
+if [ "$STACK" = 1 ]; then
+  VOICE_JEV_DIR="$(cd "${VOICE_JEV_DIR:-../voice-jev}" && pwd)" || { echo "VOICE_JEV_DIR not found" >&2; exit 1; }
+  export SIP_BIND="127.0.0.1:${E2E_SIP_PORT}" SIP_ADVERTISE_IP=127.0.0.1
+  export CALL_ENGINE_HEALTH=127.0.0.1:9001
+  export RTP_PORT_MIN="${RTP_PORT_MIN:-20000}" RTP_PORT_MAX="${RTP_PORT_MAX:-20999}"
+  export APP_ROUTES='{"*":"ws://127.0.0.1:8100/app"}'
+fi
+
+cleanup() {
+  for p in "${BG[@]}"; do kill -- "$p" 2>/dev/null; done
+  if [ "$STACK" = 1 ]; then
+    if [ "$STATUS" -ne 0 ]; then
+      echo "---- logs ($WORK) ----" >&2
+      for f in decision-engine voice-app; do echo "== $f"; tail -n 40 "$WORK/$f.log" 2>/dev/null; done
+    fi
+    "${COMPOSE[@]}" down --remove-orphans -t 5 >/dev/null 2>&1 || true
+    for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
+    for p in "${PIDS[@]}"; do wait "$p" 2>/dev/null; done
+  fi
+  echo "results: $RESULTS"
+  exit "$STATUS"
+}
+trap cleanup EXIT INT TERM
+
+waitfor() { # url name secs
+  local deadline=$((SECONDS + $3))
+  until [ "$(curl -s -o /dev/null -w '%{http_code}' "$1")" = "200" ]; do
+    [ "$SECONDS" -ge "$deadline" ] && { echo "FAIL: $2 not healthy within $3 s" >&2; STATUS=1; exit 1; }
+    sleep 1
+  done
+}
+
+if [ "$STACK" = 1 ]; then
+  for p in 9001 8088 8100 "$E2E_SIP_PORT"; do
+    if ss -H -tln "sport = :$p" | grep -q .; then echo "FAIL: TCP port $p is in use" >&2; STATUS=1; exit 1; fi
+  done
+  if ss -H -uln "sport = :${E2E_SIP_PORT}" | grep -q .; then echo "FAIL: UDP ${E2E_SIP_PORT} in use; set E2E_SIP_PORT" >&2; STATUS=1; exit 1; fi
+  if ss -H -uln "sport >= :${RTP_PORT_MIN} and sport <= :${RTP_PORT_MAX}" | grep -q .; then
+    echo "FAIL: a UDP port in ${RTP_PORT_MIN}-${RTP_PORT_MAX} is in use" >&2; STATUS=1; exit 1; fi
+
+  DECISION_PROFILE="${DECISION_PROFILE:-$PROVIDER}"; TTS_PROVIDER="${TTS_PROVIDER:-mock}"
+  echo "stack: decision profile=$DECISION_PROFILE tts=$TTS_PROVIDER work=$WORK"
+  ( cd "$VOICE_JEV_DIR/engine" && exec uv run uvicorn --factory decision_engine.api:app --host 127.0.0.1 --port 8088 ) \
+    >"$WORK/decision-engine.log" 2>&1 & PIDS+=($!)
+  waitfor http://127.0.0.1:8088/healthz decision-engine 90
+  ( cd "$VOICE_JEV_DIR/voice-app" && TTS_PROVIDER="$TTS_PROVIDER" DECISION_PROFILE="$DECISION_PROFILE" DIALOGUE=confirm_only \
+    PUBLIC_WS_BASE=ws://127.0.0.1:8100 CALLS_DIR="$CALLS_DIR" \
+    exec uv run uvicorn --factory voice_app.app:create_app --host 127.0.0.1 --port 8100 ) >"$WORK/voice-app.log" 2>&1 & PIDS+=($!)
+  waitfor http://127.0.0.1:8100/healthz voice-app 90
+  timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" build sipp || { STATUS=1; exit 1; }
+  timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --build call-engine || { STATUS=1; exit 1; }
+fi
+for s in $ENGINE_SVCS; do waitfor "http://${ENGINE_METRICS_HOST}:${s#*:}/healthz" "engine ${s%%:*}" 60; done
+waitfor "${VOICEAPP_METRICS_URL%/metrics}/healthz" voice-app 30
+
+# Wait for TTS warm-up (voice-app gauge) so the TTS provider sees no load during the steps.
+for _ in $(seq 1 120); do
+  curl -fsS "$VOICEAPP_METRICS_URL" 2>/dev/null | grep -q '^voiceapp_tts_warm_done 1' && break; sleep 1
+done
+
+# ---- process discovery (this host only): name -> pid, written once per ladder ---------------------------------
+listener_pid() { ss -H -ltnp "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
+container_pid() { local id; id="$("${COMPOSE[@]}" ps -q "$1" 2>/dev/null | head -1)"; [ -n "$id" ] && docker inspect -f '{{.State.Pid}}' "$id" 2>/dev/null; }
+PROCS="$RESULTS/procs.tsv"; : >"$PROCS"
+for svc in call-engine; do
+  pid="$(container_pid "$svc")"; [ -n "$pid" ] && [ "$pid" != 0 ] && printf '%s\t%s\n' "$svc" "$pid" >>"$PROCS"
+done
+for pair in voice-app:8100 decision-engine:8088; do
+  pid="$(listener_pid "${pair#*:}")"; [ -n "$pid" ] && printf '%s\t%s\n' "${pair%%:*}" "$pid" >>"$PROCS"
+done
+echo "processes sampled: $(tr '\t\n' '= ' <"$PROCS")"
+{ date -u +%FT%TZ; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket'; free -m | sed -n 1,2p; uname -r; } >"$RESULTS/host.txt" 2>&1
+
+scrape_all() { # dir suffix
+  mkdir -p "$1/metrics"
+  for s in $ENGINE_SVCS; do scrape_one "http://${ENGINE_METRICS_HOST}:${s#*:}/metrics" "$1/metrics/${s%%:*}.$2.prom"; done
+  scrape_one "$VOICEAPP_METRICS_URL" "$1/metrics/voice-app.$2.prom"
+}
+# Scrape into a temp file and move it into place only on success: a failed scrape must leave NO .prom file
+# (an empty file would look like a good scrape). Failures are recorded in scrape_failures.txt.
+scrape_one() { # url dest
+  if curl -fsS --max-time 5 "$1" >"$2.tmp" 2>/dev/null; then mv "$2.tmp" "$2"
+  else rm -f "$2.tmp" "$2"; echo "SCRAPE FAILED: $1" | tee -a "$(dirname "$2")/../scrape_failures.txt" >&2; fi
+}
+active_calls() { curl -fsS --max-time 5 "$VOICEAPP_METRICS_URL" 2>/dev/null | awk '/^voiceapp_active_calls /{print $2}'; }
+
+run_sipp() { # N rate total timeout_s xml_basename run_id -> stdout/stderr to caller
+  local n="$1" rate="$2" total="$3" tmo="$4" xml="$5" run="$6"
+  local args=(-sf "tests/sipp/.gen/$xml" -cid_str "${run}-%u@%s" -i "$SIPP_LOCAL_IP" -mi "$SIPP_LOCAL_IP" -l "$n" -r "$rate" -m "$total" -timeout "${tmo}s" -nostdin)
+  if [ -n "${SIPP_SSH:-}" ]; then
+    local rd="${SIPP_REMOTE_DIR:?set SIPP_REMOTE_DIR (repo checkout on the load generator)}"
+    run_remote_sipp "$SIPP_SSH" "$tmo" "tests/sipp/.gen/$xml" "$rd" "$SIPP_TARGET" "$SIPP_LOCAL_IP" "$run" "$n" "$rate" "$total"
+  else
+    timeout $((tmo + 60)) "${COMPOSE[@]}" run --rm -T sipp "$SIPP_TARGET" "${args[@]:0:1}" "/work/tests/sipp/.gen/$xml" "${args[@]:2}"
+  fi
+}
+
+mkdir -p tests/sipp/.gen
+FIRST_FAIL=""
+for N in $STEPS; do
+  D="$RESULTS/step-$N"; mkdir -p "$D/calls"
+  RATE=$((N / 10)); [ "$RATE" -lt 1 ] && RATE=1
+  TOTAL=$((3 * N))
+  EST=$(( TOTAL / RATE + 60 ))                 # arrival time + a call's length (~12 s) + margin
+  TMO=$(( EST + 120 ))
+  RUN="$(date +%s%N)"; XML="uac_voicejev_${CLIP}_${N}.xml"
+  sed -e "s/@CLIP@/${CLIP}/g" -e "s/@RUN@/${RUN}/g" tests/sipp/uac_voicejev.xml >"tests/sipp/.gen/$XML"
+  ls "$CALLS_DIR" 2>/dev/null | sort >"$D/.calls_before"
+  echo "=== step N=$N rate=$RATE/s total=$TOTAL (timeout ${TMO}s) ==="
+  scrape_all "$D" before
+  cp "$PROCS" "$D/procs.tsv"
+  PIDLIST="$(cut -f2 "$PROCS" | paste -sd, -)"
+  if [ -n "$PIDLIST" ] && command -v pidstat >/dev/null; then
+    LC_ALL=C pidstat -h -u -r -p "$PIDLIST" "$STEP_PIDSTAT_SECS" >"$D/pidstat.txt" 2>&1 & PSPID=$!; BG+=($PSPID)
+  else PSPID=""; echo "(pidstat unavailable or no pids: CPU/RSS will be n/a)"; fi
+  set -m
+  ( while :; do { date +%T; docker stats --no-stream --format '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' $("${COMPOSE[@]}" ps -q 2>/dev/null | grep -v '^$' | grep -v sipp); } >>"$D/docker_stats.txt" 2>&1; sleep 5; done ) & DSPID=$!; BG+=(-$DSPID); set +m
+
+  T0=$(date +%s)
+  run_sipp "$N" "$RATE" "$TOTAL" "$TMO" "$XML" "$RUN" >"$D/sipp.log" 2>&1; SIPP_RC=$?
+  T1=$(date +%s)
+  # let in-flight calls finish and logs flush
+  for _ in $(seq 1 60); do [ "$(active_calls)" = "0" ] && break; sleep 1; done
+  sleep 2
+  [ -n "$PSPID" ] && kill "$PSPID" 2>/dev/null; kill -- -"$DSPID" 2>/dev/null
+  wait "$PSPID" "$DSPID" 2>/dev/null
+  scrape_all "$D" after
+  ls "$CALLS_DIR" 2>/dev/null | sort | comm -13 "$D/.calls_before" - | while read -r f; do cp "$CALLS_DIR/$f" "$D/calls/"; done
+  rm -f "$D/.calls_before"
+  CREATED="$(grep -E 'Total Calls created' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
+  SUCC="$(grep -E 'Successful call +\|' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
+  FAILD="$(grep -E 'Failed call +\|' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
+  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s}\n' \
+    "$N" "$RATE" "$TOTAL" "${CREATED:-$TOTAL}" "${SUCC:-null}" "${FAILD:-null}" "$SIPP_RC" "$((T1 - T0))" "$PROVIDER" "$PASS_NO" >"$D/meta.json"
+  echo "sipp rc=$SIPP_RC duration=$((T1 - T0))s; call logs: $(ls "$D/calls" | wc -l)"
+
+  # judge this step alone (collect.py reads step-* dirs of a results dir: use a one-step view)
+  VIEW="$(mktemp -d)"; ln -s "$D" "$VIEW/step-$N"
+  python3 -I tests/load/collect.py --pass "$PASS_NO" --no-write "$VIEW" | tee "$D/row.md" | sed -n 3p | cut -c1-400
+  RC=${PIPESTATUS[0]}; rm -rf "$VIEW"
+  if [ "$RC" -ne 0 ]; then
+    echo "STEP $N FAILED: $(sed -n 3p "$D/row.md" | awk -F'|' '{print $(NF-1)}')"
+    [ -z "$FIRST_FAIL" ] && FIRST_FAIL="$N"; STATUS=1
+    [ "$STOP_FIRST" = 1 ] && break
+  fi
+done
+
+python3 -I tests/load/collect.py --pass "$PASS_NO" "$RESULTS" >"$RESULTS/summary.stdout" 2>&1
+echo; cat "$RESULTS/summary.md" 2>/dev/null
+[ -n "$FIRST_FAIL" ] && echo "first failing step: $FIRST_FAIL (see tests/load results; docker_stats.txt and pidstat.txt show which service saturated)"
+exit "$STATUS"

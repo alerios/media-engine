@@ -1,0 +1,264 @@
+asyncapi: 3.0.0
+info:
+  title: Media stream
+  version: 1.0.0
+  description: |
+    The two WebSocket media streams the engine opens to other services. In both, the engine is
+    the WebSocket client and connects to the URL it was given.
+
+    Common framing: the first frame is a JSON text frame with metadata; every later audio frame is a
+    binary frame of 16-bit signed PCM, little-endian (L16 LE), 20 ms long. Rates are
+    `sampleRate` samples per second per channel, so a 20 ms mono frame is `sampleRate / 50`
+    samples (`sampleRate / 25` bytes).
+
+    * `listen`: a call app's media socket (the `listen` verb of the call-app protocol). Two-way,
+      mono, any rate that is a multiple of 50 up to 96000 (16000 is common for speech pipelines). Plain `ws://`
+      only.
+    * `fork`: a media fork pushed to a fork target (Calls API `POST /v1/calls/{callId}/forks`) from
+      an anchored call. One-way: the engine sends, anything the target sends is ignored. Mono
+      (caller and handler mixed) or dual (two interleaved channels). `ws://` and `wss://`; the
+      URL must satisfy `FORK_URL_ALLOWLIST`.
+
+    URLs may carry tokens: the engine never logs them (only host and port).
+defaultContentType: application/json
+channels:
+  listen:
+    address: /{path}
+    description: |
+      The URL the `listen` verb names (path and query are the app's own, for example
+      `/media/TOKEN`). The engine connects when the verb runs and closes with 1000 when the stream
+      is stopped or the call ends. An application that stops reading for 5 s gets the stream closed;
+      the close surfaces as a `verb:hook` (its `actionHook`) on the call-app socket.
+    parameters:
+      path:
+        description: Application-defined path (may carry a token).
+    messages:
+      metadata:
+        $ref: '#/components/messages/listenMetadata'
+      audioFromEngine:
+        $ref: '#/components/messages/listenAudioOut'
+      dtmf:
+        $ref: '#/components/messages/dtmf'
+      audioToEngine:
+        $ref: '#/components/messages/listenAudioIn'
+      killAudio:
+        $ref: '#/components/messages/killAudio'
+  fork:
+    address: /{path}
+    description: |
+      The fork target's URL, as given in the fork request. The engine sends the metadata frame, then
+      audio until the fork is deleted (`DELETE /v1/calls/{callId}/forks/{forkId}`) or the call ends,
+      and then closes with 1000. If the target closes, the fork is marked `closed`; a send error
+      marks it `failed`. The connect (TCP, TLS, upgrade) has 5 s and is not retried. If the target
+      is slow, frames are dropped (oldest first, counted in `fork_ws_frames_dropped_total`)
+      instead of delaying the call.
+    parameters:
+      path:
+        description: Target-defined path (may carry a token in path or query).
+    messages:
+      metadata:
+        $ref: '#/components/messages/forkMetadata'
+      audio:
+        $ref: '#/components/messages/forkAudio'
+operations:
+  sendListenMetadata:
+    action: send
+    channel:
+      $ref: '#/channels/listen'
+    summary: First frame, once, after connect.
+    messages:
+      - $ref: '#/channels/listen/messages/metadata'
+  sendListenAudio:
+    action: send
+    channel:
+      $ref: '#/channels/listen'
+    summary: The caller's audio, mono, 20 ms frames.
+    messages:
+      - $ref: '#/channels/listen/messages/audioFromEngine'
+  sendDtmf:
+    action: send
+    channel:
+      $ref: '#/channels/listen'
+    summary: A DTMF digit, only when the listen verb has passDtmf true.
+    messages:
+      - $ref: '#/channels/listen/messages/dtmf'
+  receiveListenAudio:
+    action: receive
+    channel:
+      $ref: '#/channels/listen'
+    summary: Audio for the caller, only when bidirectionalAudio is enabled.
+    messages:
+      - $ref: '#/channels/listen/messages/audioToEngine'
+  receiveKillAudio:
+    action: receive
+    channel:
+      $ref: '#/channels/listen'
+    summary: Flush the audio queued for the caller.
+    messages:
+      - $ref: '#/channels/listen/messages/killAudio'
+  sendForkMetadata:
+    action: send
+    channel:
+      $ref: '#/channels/fork'
+    summary: First frame, once, after connect.
+    messages:
+      - $ref: '#/channels/fork/messages/metadata'
+  sendForkAudio:
+    action: send
+    channel:
+      $ref: '#/channels/fork'
+    summary: The anchored call's audio, mono mix or dual interleaved, 20 ms frames.
+    messages:
+      - $ref: '#/channels/fork/messages/audio'
+components:
+  messages:
+    listenMetadata:
+      name: listenMetadata
+      title: Listen metadata (text frame)
+      summary: First frame on listen. JSON text.
+      description: |
+        `callSid` is the call-app `call_sid`; `callId` the SIP Call-ID; `from` and `to` as in
+        `session:new`; `sampleRate` the rate of every audio frame in both directions. The `listen`
+        verb's own `metadata` fields are merged in at the top level; `metadata` (an object, `{}`
+        when the verb had none) is always present.
+      payload:
+        $ref: '#/components/schemas/listenMetadata'
+      examples:
+        - name: first frame
+          payload:
+            callSid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            callId: c1
+            from: '"Alice" <sip:alice@example.com>;tag=1'
+            to: <sip:1234@example.com>
+            sampleRate: 16000
+            dialogue: x
+            metadata: {}
+    listenAudioOut:
+      name: listenAudioOut
+      title: Audio to the app (binary frame)
+      summary: L16 LE mono, 20 ms (sampleRate / 50 samples).
+      description: One binary frame per 20 ms. At 16000 Hz a frame is 320 samples, 640 bytes.
+      contentType: application/octet-stream
+      payload:
+        type: string
+        format: binary
+      examples:
+        - name: 16 kHz frame
+          payload: '<640 bytes: 320 int16 little-endian samples>'
+    listenAudioIn:
+      name: listenAudioIn
+      title: Audio from the app (binary frame)
+      summary: L16 LE mono at sampleRate, any frame size.
+      description: |
+        Re-chunked into 20 ms frames and played to the caller through a buffer of at most 2 s
+        (the oldest audio is dropped when it is full). A trailing odd byte is ignored. Ignored
+        entirely unless `bidirectionalAudio.enabled` is true.
+      contentType: application/octet-stream
+      payload:
+        type: string
+        format: binary
+      examples:
+        - name: 40 ms of audio
+          payload: '<1280 bytes: 640 int16 little-endian samples>'
+    dtmf:
+      name: dtmf
+      title: DTMF (text frame)
+      summary: Engine to app. One digit per frame.
+      description: |
+        `dtmf` is the digit as a one-character string, `duration` its length in
+        milliseconds. DTMF has its own bounded queue (32 digits) sent ahead of audio; if the app
+        stalls, the oldest digit is dropped.
+      payload:
+        $ref: '#/components/schemas/dtmf'
+      examples:
+        - name: digit 5
+          payload:
+            event: dtmf
+            dtmf: '5'
+            duration: 160
+    killAudio:
+      name: killAudio
+      title: killAudio (text frame)
+      summary: App to engine. Flush the playout buffer (barge-in).
+      payload:
+        $ref: '#/components/schemas/killAudio'
+      examples:
+        - name: flush
+          payload:
+            type: killAudio
+    forkMetadata:
+      name: forkMetadata
+      title: Fork metadata (text frame)
+      summary: First frame on fork. JSON text.
+      description: |
+        `callId` is the call's SIP Call-ID (the id the Calls API uses); `anchorId` the anchor id;
+        `forkId` this fork's id; `streams` is `mono` or `dual`; `channels` is 1 or 2;
+        `sampleRate` is 8000 or 16000; `metadata` is the object given in the fork request
+        (at most 4 KiB serialised), `null` if none.
+      payload:
+        $ref: '#/components/schemas/forkMetadata'
+      examples:
+        - name: dual fork
+          payload:
+            callId: c1
+            forkId: rec1
+            anchorId: a-7
+            streams: dual
+            sampleRate: 8000
+            encoding: L16
+            channels: 2
+            metadata:
+              recording: r1
+    forkAudio:
+      name: forkAudio
+      title: Fork audio (binary frame)
+      summary: L16 LE, 20 ms. Mono mix, or dual interleaved.
+      description: |
+        `mono`: caller and handler mixed (saturating sum). `dual`: two channels interleaved
+        sample by sample (ch0, ch1, ch0, ch1, ...); channel 0 is the caller (audio from leg B),
+        channel 1 the handler side (the audio played to the caller, from leg C). A side with no
+        frame is silence. At 8000 Hz a mono frame is 160 samples (320 bytes) and a dual frame
+        320 samples (640 bytes).
+      contentType: application/octet-stream
+      payload:
+        type: string
+        format: binary
+      examples:
+        - name: 8 kHz dual frame
+          payload: '<640 bytes: 160 samples of ch0 interleaved with 160 of ch1, int16 little-endian>'
+  schemas:
+    listenMetadata:
+      type: object
+      required: [callSid, callId, from, to, sampleRate, metadata]
+      properties:
+        callSid: {type: string}
+        callId: {type: string}
+        from: {type: string}
+        to: {type: string}
+        sampleRate: {type: integer}
+        metadata: {type: object}
+      additionalProperties: true
+    dtmf:
+      type: object
+      required: [event, dtmf, duration]
+      properties:
+        event: {const: dtmf}
+        dtmf: {type: string}
+        duration: {type: integer}
+    killAudio:
+      type: object
+      required: [type]
+      properties:
+        type: {const: killAudio}
+    forkMetadata:
+      type: object
+      required: [callId, forkId, anchorId, streams, sampleRate, encoding, channels, metadata]
+      properties:
+        callId: {type: string}
+        forkId: {type: string}
+        anchorId: {type: string}
+        streams: {enum: [mono, dual]}
+        sampleRate: {enum: [8000, 16000]}
+        encoding: {const: L16}
+        channels: {enum: [1, 2]}
+        metadata: {type: [object, 'null']}

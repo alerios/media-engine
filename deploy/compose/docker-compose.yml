@@ -1,0 +1,89 @@
+# Engine on the host network (Linux): call-engine reaches the voice app on 127.0.0.1.
+# Settings come from ../../.env (gitignored, optional) and from the shell, which wins.
+# echo-app is only started with `--profile echo`; the SIPp container with `--profile e2e`.
+x-engine: &engine
+  image: media-engine:dev
+  pull_policy: never
+  network_mode: host
+  restart: "no"
+  env_file:
+    - path: ../../.env
+      required: false
+
+x-health: &health
+  interval: 2s
+  timeout: 2s
+  retries: 30
+
+services:
+  call-engine:
+    <<: *engine
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+    command: ["call-engine"]
+    # SIGTERM starts ONE 10 s drain (new INVITEs get 503; hosted calls, anchored calls and fork
+    # legs get BYE concurrently and their BYEs are awaited within the 10 s); 5 s left for exit.
+    stop_grace_period: 15s
+    environment:
+      - SIP_BIND
+      - SIP_ADVERTISE_IP
+      - MEDIA_BIND_IP
+      - RTP_PORT_MIN
+      - RTP_PORT_MAX
+      - RTP_TIMEOUT_SECS
+      - CALL_ENGINE_HEALTH
+      - APP_ROUTES
+      - SESSION_EXPIRES
+      - MIN_SE
+      # Media anchoring / forks / Calls API (all optional; secrets come from the shell, never from this file)
+      - ANCHOR_NEXT_HOP_URI
+      - ANCHOR_TRUSTED_SOURCES
+      - UNTRUSTED_STRIP_PREFIXES
+      - SIP_HDR_ANCHOR_ID
+      - SIP_HDR_ANCHOR_RETURN
+      - SIP_HDR_FORK_ALLOW
+      - SIP_HDR_FORK_AUTH
+      - SIP_HDR_FORK_ID
+      - SIP_HDR_FORK_TYPE
+      - SIP_HDR_FORK_STREAMS
+      - SIP_HDR_HANDOVER_SEQ
+      - SIP_HDR_HANDOVER_ID
+      - SIP_HDR_HANDOVER_NODE
+      - FORK_TOKEN_KEY
+      - FORK_TOKEN_CLAIM_ANCHOR
+      - FORK_TOKEN_CLAIM_FORK
+      - FORK_URL_ALLOWLIST
+      - CALLS_API_BIND
+      - CALLS_API_TOKEN
+      - RUST_LOG
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9001/healthz"]
+
+  echo-app:
+    <<: *engine
+    profiles: ["echo"]
+    command: ["echo-app"]
+    environment:
+      - ECHO_PUBLIC_HOST
+      - ECHO_PORT
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8091/healthz"]
+
+  # SIPp as a container (needs CAP_NET_RAW for pcap playback): `--profile e2e`.
+  # Build the image the SIPp tests use (media-engine-sipp:dev):
+  #   docker compose -f deploy/compose/docker-compose.yml --profile e2e build sipp
+  sipp:
+    profiles: ["e2e"]
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+      target: sipp
+    image: media-engine-sipp:dev
+    network_mode: host
+    restart: "no"
+    cap_add: [NET_RAW]
+    volumes:
+      - ../../tests/sipp:/work/tests/sipp:ro
