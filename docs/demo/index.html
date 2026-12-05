@@ -1,0 +1,1746 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>media-engine: real AI calls</title>
+<meta name="description" content="Three recorded calls through media-engine and voice-jev with a real Gemini decision and Cloudflare TTS.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+html,body{margin:0}
+/* Layout: slide deck with a sticky rail, one call per slide, raw demo data behind expanders. Theme: graphite and signal teal, IBM Plex. */
+:root{
+  --bg:#f2f3f0; --surface:#fbfbf9; --sunk:#e8ebe6; --ink:#1a1d1c; --muted:#566059; --line:#d3d8d0;
+  --teal:#0b7285; --teal-soft:#dcedf1; --teal-ink:#095564;
+  --amber:#9a6200; --amber-soft:#f5e9cf; --red:#b42318; --red-soft:#fbe4e1; --green:#3b7a1f; --green-soft:#e1efdb;
+  --bot:#b4531a; --bot-soft:#f8e4d6; --blue:#1f6f9f; --blue-soft:#dcebf5; --panel:#eaede8;
+  --on-accent:#ffffff; --codebg:#ecefea;
+  --cover:#142022; --cover-ink:#f1f6f5; --cover-soft:#b9cbc9; --cover-line:#35504f; --cover-glow:#0b7285;
+  --f-display:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-body:"IBM Plex Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0f1413; --surface:#161c1b; --sunk:#1e2625; --ink:#e6ebe8; --muted:#98a39e; --line:#2b3432;
+  --teal:#4cc3d9; --teal-soft:#10323a; --teal-ink:#8fdbea;
+  --amber:#e0a93b; --amber-soft:#372b10; --red:#f2877b; --red-soft:#3b1c19; --green:#7fc56a; --green-soft:#1d3319;
+  --bot:#f09a5e; --bot-soft:#3a2414; --blue:#6cb4e4; --blue-soft:#14293a; --panel:#1b2220;
+  --on-accent:#0b1012; --codebg:#0c1110;
+  --cover:#0b1213; --cover-ink:#f1f6f5; --cover-soft:#b9cbc9; --cover-line:#2c4443; --cover-glow:#0b7285; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0f1413; --surface:#161c1b; --sunk:#1e2625; --ink:#e6ebe8; --muted:#98a39e; --line:#2b3432;
+  --teal:#4cc3d9; --teal-soft:#10323a; --teal-ink:#8fdbea;
+  --amber:#e0a93b; --amber-soft:#372b10; --red:#f2877b; --red-soft:#3b1c19; --green:#7fc56a; --green-soft:#1d3319;
+  --bot:#f09a5e; --bot-soft:#3a2414; --blue:#6cb4e4; --blue-soft:#14293a; --panel:#1b2220;
+  --on-accent:#0b1012; --codebg:#0c1110;
+  --cover:#0b1213; --cover-ink:#f1f6f5; --cover-soft:#b9cbc9; --cover-line:#2c4443; --cover-glow:#0b7285; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:400 15.5px/1.6 var(--f-body);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.shell{max-width:1260px;margin:0 auto;display:grid;grid-template-columns:210px minmax(0,1fr);gap:44px;padding-block:32px 96px}
+@media (max-width:980px){.shell{grid-template-columns:minmax(0,1fr);gap:0}.rail{display:none}}
+.rail{position:sticky;top:calc(env(safe-area-inset-top,0px) + 24px);align-self:start;font-size:13px;max-height:calc(100vh - 48px);overflow-y:auto}
+.rail b{display:block;font:700 11px/1 var(--f-body);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:12px}
+.rail a{display:flex;gap:8px;color:var(--muted);text-decoration:none;padding:4px 0 4px 12px;border-left:2px solid var(--line)}
+.rail a .k{font:600 10.5px/1.6 var(--f-mono);min-width:18px}
+.rail a:hover,.rail a:focus-visible,.rail a.on{color:var(--teal);border-left-color:var(--teal);outline:none}
+main{min-width:0}
+h1,h2,h3,h4{font-family:var(--f-display);text-wrap:balance;line-height:1.15;margin:0}
+h1{font-size:clamp(34px,5.2vw,58px);font-weight:700;letter-spacing:-.025em}
+h2{font-size:clamp(24px,3.2vw,36px);font-weight:700;letter-spacing:-.02em;margin-bottom:10px}
+h3{font-size:18px;font-weight:700;margin:22px 0 8px}
+p{margin:0 0 14px;max-width:74ch}
+a{color:var(--teal)}
+code{font-family:var(--f-mono);font-size:.86em;color:var(--teal-ink);background:var(--sunk);padding:1px 5px;border-radius:6px;overflow-wrap:anywhere}
+.eyebrow{font:600 11.5px/1 var(--f-body);letter-spacing:.14em;text-transform:uppercase;color:var(--teal)}
+.small{font-size:13.5px;color:var(--muted)}
+.lede2{font-size:17px;color:var(--muted);max-width:76ch;margin:0 0 18px}
+.lede2 q{color:var(--ink);font-style:italic}
+.pill{display:inline-flex;align-items:center;gap:6px;font:600 11.5px/1 var(--f-mono);padding:5px 9px;border-radius:4px;white-space:nowrap;vertical-align:middle}
+.pill.big{font-size:15px;padding:7px 12px}
+.p-red{background:var(--red-soft);color:var(--red)} .p-amber{background:var(--amber-soft);color:var(--amber)}
+.p-green{background:var(--green-soft);color:var(--green)} .p-teal{background:var(--teal-soft);color:var(--teal-ink)}
+.p-bot{background:var(--bot-soft);color:var(--bot)} .p-blue{background:var(--blue-soft);color:var(--blue)}
+
+html{scroll-snap-type:y proximity;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+section.slide{min-height:92vh;scroll-snap-align:start;padding:52px 0 44px;display:flex;flex-direction:column;justify-content:center;scroll-margin-top:16px}
+section.slide::before{content:"";display:block;width:72px;height:4px;border-radius:0;background:var(--teal);margin-bottom:18px}
+section.slide#cover::before{display:none}
+.sh{display:flex;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap}
+.sn{font:700 12.5px/1 var(--f-mono);color:var(--on-accent);background:var(--teal);border-radius:4px;padding:6px 10px}
+
+/* cover */
+#cover{position:relative;margin-top:8px;padding:56px 48px 44px;border-radius:10px;background:linear-gradient(var(--cover-line) 1px,transparent 1px) 0 0/100% 32px,linear-gradient(90deg,var(--cover-line) 1px,transparent 1px) 0 0/32px 100%,var(--cover);color:var(--cover-ink);min-height:auto;border:1px solid var(--cover-line);border-top:4px solid var(--cover-glow)}
+@media (max-width:640px){#cover{padding:36px 22px 28px}}
+#cover h1{color:var(--cover-ink)}
+#cover .lede2{color:var(--cover-soft);font-size:18.5px;margin-top:16px}
+#cover .eyebrow{color:var(--cover-soft)}
+#cover .sn{background:var(--cover-glow);color:var(--cover-ink)}
+.cv-pts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:18px 0 0;padding:0;list-style:none}
+.cv-pts li{background:var(--cover);border:1px solid var(--cover-line);border-left:3px solid var(--cover-glow);border-radius:6px;padding:10px 12px;font-size:13.5px;color:var(--cover-soft)}
+.cv-pts li b{display:block;font:700 22px/1.2 var(--f-display);color:var(--cover-ink);margin-bottom:2px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 20px;margin-top:22px;font:400 12.5px/1.4 var(--f-mono);color:var(--cover-soft)}
+.meta b{color:var(--cover-ink);font-weight:600}
+
+/* generic blocks */
+.tbl{overflow-x:auto;margin:14px 0;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:14px;min-width:640px}
+th,td{text-align:left;vertical-align:top;padding:10px 14px;border-bottom:1px solid var(--line)}
+th{background:var(--teal);color:var(--on-accent);font:600 12px/1.3 var(--f-body)}
+tr:nth-child(even) td{background:color-mix(in srgb,var(--sunk) 55%,transparent)}
+tr:last-child td{border-bottom:0}
+td.num{font-variant-numeric:tabular-nums;font-family:var(--f-mono);font-size:13px;white-space:nowrap}
+.plate{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:20px;margin:14px 0;overflow-x:auto}
+pre.mermaid{background:transparent;margin:0;text-align:center;min-width:640px}
+.plate figcaption,.cap{font:400 12.5px/1.5 var(--f-mono);color:var(--muted);margin-top:12px}
+pre.code{font:400 12px/1.55 var(--f-mono);background:var(--codebg);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;max-height:420px;margin:8px 0 14px;white-space:pre}
+details.more{border:1px solid var(--line);border-radius:8px;background:var(--surface);margin:10px 0}
+details.more>summary{cursor:pointer;list-style:none;padding:12px 16px;font:600 14.5px/1.3 var(--f-display);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::after{content:"+";margin-left:auto;font:600 18px/1 var(--f-mono);color:var(--teal)}
+details.more[open]>summary::after{content:"−"}
+details.more>summary:focus-visible{outline:2px solid var(--teal);outline-offset:2px;border-radius:8px}
+details.more>summary small{font:400 12px/1.3 var(--f-mono);color:var(--muted)}
+details.more>.in{padding:8px 16px 16px;border-top:1px dashed var(--line);min-width:0}
+.lh{font:600 12px/1.3 var(--f-mono);color:var(--teal-ink);margin:12px 0 0;letter-spacing:.04em}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:18px;min-width:0}
+.card h4{font:700 15px/1.3 var(--f-display);margin:0 0 8px}
+.card ul{margin:0;padding-left:18px;font-size:14px;color:var(--muted)}
+.card ul li{margin:4px 0}
+.card.ok{border-top:4px solid var(--green)} .card.no{border-top:4px solid var(--amber)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font:400 12px/1 var(--f-mono);color:var(--muted);margin:10px 0 6px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:12px;height:12px;border-radius:3px;display:inline-block}
+
+/* per call */
+.callgrid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:900px){.callgrid{grid-template-columns:minmax(0,1fr)}}
+.vid{margin:0}
+.vid video{width:100%;max-width:100%;aspect-ratio:16/9;border-radius:8px;background:#000;display:block;border:1px solid var(--line)}
+.vid figcaption{font:400 12px/1.5 var(--f-mono);color:var(--muted);margin-top:8px}
+.side{display:grid;gap:12px;min-width:0}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kpis div{background:var(--panel);border-radius:8px;border-top:3px solid var(--teal);padding:12px 14px}
+.kpis b{display:block;font:700 22px/1.15 var(--f-display);font-variant-numeric:tabular-nums}
+.kpis span{font-size:12.5px;color:var(--muted)}
+.probs{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:grid;gap:7px}
+.ph{font:600 11px/1.2 var(--f-body);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:2px}
+.pb{display:grid;grid-template-columns:96px minmax(0,1fr) 50px;align-items:center;gap:8px;font:500 12px/1 var(--f-mono)}
+.pb span{color:var(--muted)}
+.pb i{display:block;height:10px;border-radius:5px;background:color-mix(in srgb,var(--teal) 35%,var(--sunk));min-width:2px}
+.pb.top i{background:var(--teal)} .pb.top span,.pb.top b{color:var(--ink);font-weight:700}
+.pb.wh{border-top:1px dashed var(--line);padding-top:7px}
+.pb.wh i{background:color-mix(in srgb,var(--amber) 35%,var(--sunk))} .pb.wh.top i{background:var(--amber)}
+.pb b{text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+.tl{margin:18px 0 0;display:grid;gap:4px;min-width:0}
+.lane{display:grid;grid-template-columns:54px minmax(0,1fr);align-items:center;gap:8px}
+.ln{font:600 11px/1 var(--f-mono);color:var(--muted);text-align:right}
+.trk{position:relative;height:20px;background:var(--sunk);border-radius:6px}
+.trk.marks,.trk.ticks{background:transparent;height:18px}
+.seg{position:absolute;top:3px;bottom:3px;border-radius:4px}
+.seg.bot{background:var(--bot)} .seg.caller{background:var(--blue)}
+.mk{position:absolute;top:0;height:18px;border-left:2px solid var(--muted)}
+.mk.dec{border-left-color:var(--green)}
+.mk span{position:absolute;left:4px;top:1px;font:500 10.5px/1.4 var(--f-mono);white-space:nowrap;color:var(--muted)}
+.mk.dec span{color:var(--green);font-weight:700}
+.mk:last-child span{left:auto;right:4px}
+.ticks em{position:absolute;top:0;font:400 10px/1 var(--f-mono);color:var(--muted);font-style:normal;transform:translateX(-50%)}
+.ticks em:first-child{transform:none}
+audio{width:100%;margin:6px 0 10px}
+.evl{list-style:none;padding:0;margin:6px 0 0;display:grid;gap:2px;font-size:13.5px}
+.evl li{display:grid;grid-template-columns:78px minmax(0,1fr);gap:10px;padding:4px 8px;border-radius:6px}
+.evl time{font:500 12px/1.6 var(--f-mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.evl .k-decision{background:var(--green-soft)} .evl .k-decision span{font-weight:600}
+.evl .k-bot span{color:var(--bot)} .evl .k-caller span{color:var(--blue)}
+
+/* load chart */
+.bars{display:grid;gap:14px;min-width:560px}
+.brow{display:grid;grid-template-columns:120px minmax(0,1fr);gap:12px;align-items:center}
+.brow>b{font:600 13px/1.2 var(--f-display)}
+.bset{position:relative;display:grid;gap:3px;padding:2px 0}
+.bset .th{position:absolute;top:-4px;bottom:-4px;left:70%;border-left:2px dashed var(--red);z-index:1}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) 64px;align-items:center;gap:8px;font:500 11px/1 var(--f-mono);color:var(--muted)}
+.bar i{display:block;height:11px;border-radius:0 5px 5px 0;background:var(--c)}
+.bar .tr{background:var(--sunk);border-radius:0 5px 5px 0}
+.axis{display:grid;grid-template-columns:120px minmax(0,1fr);gap:12px}
+.axis div{position:relative;height:16px;margin-right:72px;font:400 10.5px/1 var(--f-mono);color:var(--muted)}
+.axis em{position:absolute;font-style:normal;transform:translateX(-50%)}
+.statusbar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}
+
+.foot{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);font:400 12.5px/1.6 var(--f-mono);color:var(--muted)}
+.deck-nav{position:fixed;right:max(16px,env(safe-area-inset-right,0px));bottom:max(16px,env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px;box-shadow:0 6px 22px rgba(0,0,0,.18);z-index:5}
+.deck-nav button{font:600 12.5px/1 var(--f-mono);border:0;background:var(--sunk);color:var(--ink);border-radius:999px;padding:8px 11px;cursor:pointer}
+.deck-nav button:hover,.deck-nav button:focus-visible{background:var(--teal-soft);outline:2px solid var(--teal)}
+.deck-nav button#all{background:var(--teal);color:var(--on-accent)}
+.deck-nav span{font:500 12px/1 var(--f-mono);color:var(--muted);min-width:54px;text-align:center}
+</style>
+</head>
+<body>
+
+<div class="shell">
+<nav class="rail" aria-label="Slides">
+  <b>Slides</b>
+  <a href="#cover"><span class="k">01</span><span>Summary</span></a>
+  <a href="#path"><span class="k">02</span><span>What ran</span></a>
+  <a href="#results"><span class="k">03</span><span>Results</span></a>
+  <a href="#call-1"><span class="k">04</span><span>Call 1 · yes-book-it</span></a><a href="#call-2"><span class="k">05</span><span>Call 2 · angry-wants-human</span></a><a href="#call-3"><span class="k">06</span><span>Call 3 · different-day</span></a>
+  <a href="#sequence"><span class="k">07</span><span>API sequence</span></a>
+  <a href="#code"><span class="k">08</span><span>Code structure</span></a>
+  <a href="#libs"><span class="k">09</span><span>Libraries vs our code</span></a>
+  <a href="#load"><span class="k">10</span><span>Load test</span></a>
+  <a href="#proves"><span class="k">11</span><span>What it proves</span></a>
+  <a href="#apis"><span class="k">12</span><span>APIs</span></a>
+  <a href="#repro"><span class="k">13</span><span>Reproduce</span></a>
+</nav>
+<main>
+
+<section class="slide" id="cover">
+  <div class="sh"><span class="sn">01</span><span class="eyebrow">Demo · 2026-11-30T22:12:01Z</span></div>
+  <h1>Three phone calls through the rvoip-based call engine into voice-jev, with real vendors</h1>
+  <p class="lede2">One Rust service, <code>call-engine</code>, built on the open-source rvoip SIP and media stack, answers the call, runs RTP, speaks the call-app protocol (jambonz-compatible) to voice-app and streams 16 kHz audio both ways. voice-app gets a real Gemini decision and speaks back with Cloudflare TTS, then the engine sends BYE. Every number, frame and log line here comes from the packet capture and service logs of one run.</p>
+  <ul class="cv-pts">
+    <li><b>3 / 3</b>calls ended with the expected outcome (booked, transfer, transfer)</li>
+    <li><b>901–1180 ms</b>caller speech end to Gemini decision</li>
+    <li><b>3–5 ms</b>INVITE to 200 OK; first bot audio 116–755 ms after it</li>
+    <li><b>75 / 75</b>calls booked in the 25-concurrent laptop load smoke</li>
+  </ul>
+  <div class="meta"><span>engine <b>pre-release build</b></span><span>rvoip-sip <b>0.5.1</b></span><span>voice-jev <b>pre-release build</b></span><span>decision <b>gemini-default</b></span><span>TTS <b>Cloudflare @cf/deepgram/aura-1</b></span><span>caller <b>SIPp + recorded clips</b></span></div>
+</section>
+
+<section class="slide" id="path">
+  <div class="sh"><span class="sn">02</span><span class="eyebrow">What ran</span></div>
+  <h2>One call-engine service on rvoip; heavy SIP stays in front of it</h2>
+  <p class="lede2">rvoip owns SIP and RTP for each call: answer, re-INVITE and hold, session timers, TCP, RTCP, DTMF. Our code keeps the call-app protocol, the bridge to the 16 kHz media socket, routing and metrics. Routing, security, NAT and spreading calls across instances are the job of an SBC or a SIP router (OpenSIPS, Kamailio) in front. In this run SIPp stands in for the caller and the SBC.</p>
+  <div class="plate"><pre class="mermaid">
+flowchart LR
+  C["Caller / SBC<br/>(SIPp in this run)"]
+  D["OpenSIPS / Kamailio<br/>dispatcher (production)"]
+  subgraph CE["call-engine (one process per instance)"]
+    RV["rvoip-sip 0.5.1<br/>SIP UAS · RTP · RTCP · DTMF<br/>UDP+TCP 5060 · RTP 20000-20999"]
+    BR["bridge<br/>8 kHz ⇄ 16 kHz · playout 2 s · killAudio"]
+    CA["engine-calls<br/>call-app client · routes"]
+    HM["/healthz · /metrics :9001"]
+  end
+  subgraph VJ["voice-jev"]
+    VA["voice-app :8100<br/>VAD · turns · dialogue"]
+    DE["Decision Engine :8088"]
+  end
+  G[("Gemini")]
+  CF[("Cloudflare Workers AI<br/>aura-1 TTS")]
+  C -.->|"SIP (production path)"| D
+  D -.-> RV
+  C -->|"SIP INVITE / BYE"| RV
+  C <-->|"RTP PCMU 8 kHz"| RV
+  RV <-->|"audio frames · DTMF"| BR
+  RV -->|"new call / ended"| CA
+  CA -->|"listen · hangup"| BR
+  CA <-->|"ws /app<br/>session:new · ack · verb:hook"| VA
+  BR <-->|"ws /media<br/>L16 16 kHz 20 ms"| VA
+  VA -->|"POST /v1/decide"| DE
+  DE --> G
+  VA -->|"TTS"| CF
+</pre></div>
+  <details class="more"><summary>Run settings <small>run_info.txt</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Item</th><th>Value</th></tr>
+      <tr><td>Date (UTC)</td><td><code>2026-11-30T22:12:01Z</code></td></tr>
+      <tr><td>media-engine</td><td>A pre-release build with the same call path as the public release. The release later moved the RTP timeout into an engine-side watchdog that respects peer holds; that does not change these calls' path.</td></tr>
+      <tr><td>Core library</td><td><code>rvoip-sip =0.5.1</code> from crates.io, media enabled, system allocator</td></tr>
+      <tr><td>voice-jev</td><td>A pre-release build of voice-app talking to the engine directly</td></tr>
+      <tr><td>Decision profile</td><td><code>gemini-default</code>: real Gemini through the Decision Engine</td></tr>
+      <tr><td>TTS</td><td>Cloudflare Workers AI <code>@cf/deepgram/aura-1</code>, voice <code>asteria</code>, no warm-up</td></tr>
+      <tr><td>Dialogue</td><td><code>confirm_only</code>: <q>So Friday at 2pm. Shall I book it?</q> yes → booked, change or wants_human → transfer</td></tr>
+      <tr><td>Network</td><td>loopback; SIP UDP 15060 (5060 is taken on this machine), RTP 20000-20999</td></tr>
+      <tr><td>Capture</td><td>tcpdump on <code>lo</code> in a throwaway container: SIP, RTP range, TCP 8100</td></tr>
+    </table></div>
+  </div></details>
+  <details class="more"><summary>What changed from the first recording <small>four services → one</small></summary><div class="in">
+    <p>The first recording of the same three calls ran on a four-service engine with our own SIP and RTP code: a SIP endpoint (rsipstack), a media node (hand-written RTP leg), a media scheduler and a call API, joined by gRPC. The owner chose to build on large open-source libraries instead. rvoip now owns SIP and media, the four services became one, and all gRPC is gone. The decisions and outcomes match the first run; INVITE to 200 OK dropped from 150 ms (cold) to 3–5 ms.</p>
+  </div></details>
+</section>
+
+<section class="slide" id="results">
+  <div class="sh"><span class="sn">03</span><span class="eyebrow">Results</span></div>
+  <h2>All three calls took the expected path</h2>
+  <p class="lede2">One call per caller clip, run one after another against the same stack. Click a call name for its video, SIP trace, socket frames and logs.</p>
+  <div class="tbl"><table>
+    <tr><th>Call</th><th>Outcome</th><th>Decision (confirm)</th><th>wants_human</th><th>Speech end to decision</th><th>200 OK to bot audio</th><th>Duration</th><th>RTP in / out</th></tr>
+    <tr><td><a href="#call-1"><code>yes-book-it</code></a></td><td><span class="pill p-green">booked</span></td>
+<td>yes 0.906</td><td class="num">0.048</td>
+<td class="num">901 ms</td><td class="num">755 ms</td>
+<td class="num">13.4 s</td><td class="num">336 / 669</td></tr><tr><td><a href="#call-2"><code>angry-wants-human</code></a></td><td><span class="pill p-amber">transfer</span></td>
+<td>no 0.558</td><td class="num">0.914</td>
+<td class="num">1180 ms</td><td class="num">117 ms</td>
+<td class="num">18.6 s</td><td class="num">704 / 933</td></tr><tr><td><a href="#call-3"><code>different-day</code></a></td><td><span class="pill p-amber">transfer</span></td>
+<td>change 0.851</td><td class="num">0.041</td>
+<td class="num">912 ms</td><td class="num">116 ms</td>
+<td class="num">10.8 s</td><td class="num">328 / 539</td></tr>
+  </table></div>
+  <p class="small">The first call synthesised its opening prompt cold (755 ms after the 200 OK). Calls 2 and 3 got it from voice-app's cache (116–117 ms). Replies after the decision were synthesised fresh every time.</p>
+  <details class="more" open><summary>All three calls back to back <small>demo_all_calls.mp4 · 43 s</small></summary><div class="in">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_all_calls.mp4"></video>
+    <figcaption>Waveforms and spectrogram rendered from the captured RTP, with SIP and decision events as captions. Press play for sound.</figcaption></figure>
+  </div></details>
+</section>
+
+
+<section class="slide" id="call-1">
+  <div class="sh"><span class="sn">04</span><span class="eyebrow">Call 1 of 3 · <code>yes-book-it</code></span></div>
+  <h2>Caller agrees: outcome <span class="pill p-green big">booked</span> <span class="pill p-bot">barge-in: killAudio sent</span></h2>
+  <p class="lede2">Bot asks <q>So Friday at 2pm. Shall I book it?</q> The caller's recorded clip is played back by SIPp. Gemini decides <b>yes</b> with p=0.906, wants_human 0.048.</p>
+  <div class="callgrid">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_yes-book-it.mp4"></video>
+      <figcaption>Rendered from the capture: bot and caller waveforms, spectrogram, event captions. Press play for sound.</figcaption></figure>
+    <div class="side">
+      <div class="kpis">
+        <div><b>901 ms</b><span>speech end to decision</span></div>
+        <div><b>755 ms</b><span>200 OK to first bot audio</span></div>
+        <div><b>5 ms</b><span>INVITE to 200 OK</span></div>
+        <div><b>13.4 s</b><span>INVITE to BYE</span></div>
+      </div>
+      <div class="probs"><div class="ph">Decision Engine output (Gemini)</div><div class="pb top"><span>yes</span><i style="width:90.6%"></i><b>0.906</b></div><div class="pb"><span>no</span><i style="width:1.6%"></i><b>0.016</b></div><div class="pb"><span>change</span><i style="width:5.7%"></i><b>0.057</b></div><div class="pb"><span>other</span><i style="width:2.0%"></i><b>0.020</b></div><div class="pb wh"><span>wants_human</span><i style="width:4.8%"></i><b>0.048</b></div></div>
+    </div>
+  </div>
+  <div class="tl" role="img" aria-label="Call timeline, 13.4 seconds">
+  <div class="lane"><span class="ln">Bot</span><div class="trk"><i class="seg bot" style="left:5.68%;width:11.36%" title="bot audio 0.76-2.28 s"></i><i class="seg bot" style="left:21.07%;width:4.93%" title="bot audio 2.82-3.48 s"></i><i class="seg bot" style="left:74.57%;width:25.40%" title="bot audio 9.98-13.38 s"></i></div></div>
+  <div class="lane"><span class="ln">Caller</span><div class="trk"><i class="seg caller" style="left:24.06%;width:30.78%" title="caller speech 3.22-7.34 s"></i></div></div>
+  <div class="lane"><span class="ln"></span><div class="trk marks"><b class="mk sip" style="left:0.04%"><span>200 OK 0.01s</span></b><b class="mk dec" style="left:67.04%"><span>decision 8.97s</span></b><b class="mk sip" style="left:100.00%"><span>BYE 13.38s</span></b></div></div>
+  <div class="lane"><span class="ln"></span><div class="trk ticks"><em style="left:0.00%">0s</em><em style="left:14.94%">2s</em><em style="left:29.89%">4s</em><em style="left:44.83%">6s</em><em style="left:59.77%">8s</em><em style="left:74.72%">10s</em><em style="left:89.66%">12s</em></div></div>
+</div>
+  <div class="legend"><span><i style="background:var(--bot)"></i>bot audio (from RTP)</span><span><i style="background:var(--blue)"></i>caller speech (from RTP)</span><span><i style="background:var(--green)"></i>decision</span><span><i style="background:var(--muted)"></i>SIP</span></div>
+  <details class="more"><summary>Audio and event timeline <small>stereo WAV decoded from the pcap · 12 events</small></summary><div class="in">
+    <p class="small">Left channel is the caller (what the engine received), right channel is the bot (what the phone heard). Both are 8 kHz PCMU decoded by SSRC from the capture.</p>
+    <audio controls preload="none" src="media/yes-book-it_stereo.wav"></audio>
+    <ol class="evl"><li class="k-sip"><time>+0.000s</time><span>INVITE (PCMU + telephone-event)</span></li><li class="k-sip"><time>+0.005s</time><span>200 OK (SDP answer)</span></li><li class="k-sip"><time>+0.005s</time><span>ACK</span></li><li class="k-rtp"><time>+0.006s</time><span>first bot RTP packet (engine, may be silence)</span></li><li class="k-bot"><time>+0.760s</time><span>bot audio 1 starts (1.5s)</span></li><li class="k-bot"><time>+2.820s</time><span>bot audio 2 starts (0.7s)</span></li><li class="k-caller"><time>+3.220s</time><span>caller speech 1 starts</span></li><li class="k-caller"><time>+7.340s</time><span>caller speech 1 ends</span></li><li class="k-decision"><time>+8.972s</time><span>decision yes p=0.906 wants_human=0.048 (901 ms after speech end)</span></li><li class="k-decision"><time>+8.972s</time><span>dialogue outcome: booked</span></li><li class="k-bot"><time>+9.980s</time><span>bot audio 3 starts (3.4s)</span></li><li class="k-sip"><time>+13.384s</time><span>BYE (from engine)</span></li></ol>
+  </div></details>
+  <details class="more"><summary>SIP ladder and raw SIP messages <small>sip_ladder.mmd · sip_messages.txt</small></summary><div class="in">
+    <div class="plate"><pre class="mermaid">sequenceDiagram
+  participant C as SIPp caller
+  participant E as call-engine (rvoip)
+  C-&gt;&gt;E: INVITE (SDP PCMU+telephone-event) [+0.000s]
+  E--&gt;&gt;C: 200 OK (INVITE) (SDP PCMU+telephone-event) [+0.005s]
+  C-&gt;&gt;E: ACK [+0.005s]
+  E-&gt;&gt;C: RTP PCMU engine to caller, 669 pkts [+0.006s first]
+  Note over C,E: first bot audio (non-silent) +0.760s
+  C-&gt;&gt;E: RTP PCMU caller to engine, 336 pkts [+3.009s first]
+  Note over C,E: caller speech 3.22s to 7.34s
+  E-&gt;&gt;C: BYE [+13.384s]
+  C--&gt;&gt;E: 200 OK (BYE) [+13.384s]
+</pre></div>
+    <pre class="code">#### t=+0.000s caller-&gt;engine
+INVITE sip:service@127.0.0.1:15060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767251393679831i
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;
+Call-ID: 1796076725139367983-1@127.0.0.1
+CSeq: 1 INVITE
+Contact: sip:sipp@127.0.0.1:5061
+Max-Forwards: 70
+Content-Type: application/sdp
+Content-Length:   197
+
+v=0
+o=user1 53655765 2353687637 IN IP4 127.0.0.1
+s=-
+c=IN IP4 127.0.0.1
+t=0 0
+m=audio 6000 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv
+
+#### t=+0.005s engine-&gt;caller
+SIP/2.0 200 OK
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;;tag=311cce1d
+Call-ID: 1796076725139367983-1@127.0.0.1
+CSeq: 1 INVITE
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767251393679831i;received=127.0.0.1
+Content-Length: 203
+Content-Type: application/sdp
+Contact: &lt;sip:server@127.0.0.1:15060&gt;
+Session-Expires: 1200;refresher=uas
+
+v=0
+o=- 11912099226811420173 2 IN IP4 127.0.0.1
+s=Session
+c=IN IP4 127.0.0.1
+t=0 0
+m=audio 20000 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+
+#### t=+0.005s caller-&gt;engine
+ACK sip:service@127.0.0.1:15060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767251393679831a
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;;tag=311cce1d
+Call-ID: 1796076725139367983-1@127.0.0.1
+CSeq: 1 ACK
+Max-Forwards: 70
+Content-Length: 0
+
+
+#### t=+13.384s engine-&gt;caller
+BYE sip:sipp@127.0.0.1:5061 SIP/2.0
+From: &lt;sip:service@127.0.0.1:15060&gt;;tag=311cce1d
+To: &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+Call-ID: 1796076725139367983-1@127.0.0.1
+CSeq: 1 BYE
+Via: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-7bdd1cf919c9489a9b441e050e077e0a;rport
+Max-Forwards: 70
+Content-Length: 0
+
+
+#### t=+13.384s caller-&gt;engine
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-7bdd1cf919c9489a9b441e050e077e0a;rport
+From: &lt;sip:service@127.0.0.1:15060&gt;;tag=311cce1d
+To: &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+Call-ID: 1796076725139367983-1@127.0.0.1
+CSeq: 1 BYE
+Contact: &lt;sip:127.0.0.1:5061;transport=UDP&gt;
+Content-Length: 0
+
+
+</pre>
+  </div></details>
+  <details class="more"><summary>call-app socket and media socket frames <small>ws_frames.txt, decoded from TCP 8100</small></summary><div class="in">
+    <p class="small">Media-socket URL token replaced with <code>[token]</code>. Binary L16 frames are counted, not shown.</p>
+    <pre class="code">==== connection client-port 39222: GET /app (t=+0.002s) ====
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;application_sid&quot;: &quot;ws://127.0.0.1:8100&quot;,
+    &quot;call_id&quot;: &quot;1796076725139367983-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+    &quot;call_status&quot;: &quot;trying&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;originating_sip_ip&quot;: &quot;127.0.0.1&quot;,
+    &quot;sip&quot;: {
+      &quot;headers&quot;: {
+        &quot;CSeq&quot;: &quot;1 INVITE&quot;,
+        &quot;Call-ID&quot;: &quot;1796076725139367983-1@127.0.0.1&quot;,
+        &quot;Contact&quot;: &quot;&lt;sip:sipp@127.0.0.1:5061&gt;&quot;,
+        &quot;Content-Length&quot;: &quot;197&quot;,
+        &quot;Content-Type&quot;: &quot;application/sdp&quot;,
+        &quot;From&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+        &quot;Max-Forwards&quot;: &quot;70&quot;,
+        &quot;To&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;,
+        &quot;Via&quot;: &quot;SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767251393679831i&quot;
+      }
+    },
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;ff9a9781-eabb-4388-b223-8bad2e82cd9e&quot;,
+  &quot;type&quot;: &quot;session:new&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076725139367983-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+    &quot;call_status&quot;: &quot;in-progress&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;421dee96-ae75-4a6c-be44-1b9c03d8f995&quot;,
+  &quot;type&quot;: &quot;call:status&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076725139367983-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+    &quot;call_status&quot;: &quot;in-progress&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;reason&quot;: &quot; (1000)&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;hook&quot;: &quot;voicejev&quot;,
+  &quot;msgid&quot;: &quot;31aa0750-092d-4c60-abb6-90d85d27bbaf&quot;,
+  &quot;type&quot;: &quot;verb:hook&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076725139367983-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+    &quot;call_status&quot;: &quot;completed&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;7dab62e8-0124-44ea-ab2d-35c82dec866f&quot;,
+  &quot;type&quot;: &quot;call:status&quot;
+}
+[app client-&gt;server] CLOSE
+[app server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;ack&quot;,
+  &quot;msgid&quot;: &quot;ff9a9781-eabb-4388-b223-8bad2e82cd9e&quot;,
+  &quot;data&quot;: [
+    {
+      &quot;verb&quot;: &quot;listen&quot;,
+      &quot;url&quot;: &quot;ws://127.0.0.1:8100/media/[token]&quot;,
+      &quot;sampleRate&quot;: 16000,
+      &quot;mixType&quot;: &quot;mono&quot;,
+      &quot;bidirectionalAudio&quot;: {
+        &quot;enabled&quot;: true,
+        &quot;streaming&quot;: true,
+        &quot;sampleRate&quot;: 16000
+      },
+      &quot;passDtmf&quot;: true,
+      &quot;actionHook&quot;: &quot;voicejev&quot;
+    }
+  ]
+}
+[app server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;ack&quot;,
+  &quot;msgid&quot;: &quot;31aa0750-092d-4c60-abb6-90d85d27bbaf&quot;,
+  &quot;data&quot;: [
+    {
+      &quot;verb&quot;: &quot;hangup&quot;
+    }
+  ]
+}
+[app server-&gt;client] CLOSE
+==== connection client-port 39228: GET /media/[token] (t=+0.006s) ====
+[media client-&gt;server] TEXT
+{
+  &quot;callId&quot;: &quot;1796076725139367983-1@127.0.0.1&quot;,
+  &quot;callSid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+  &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+  &quot;metadata&quot;: {},
+  &quot;sampleRate&quot;: 16000,
+  &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+}
+[media client-&gt;server] CLOSE
+[media client-&gt;server] BINARY frames: 336, 215040 bytes (L16 audio)
+[media server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;killAudio&quot;
+}
+[media server-&gt;client] CLOSE
+[media server-&gt;client] BINARY frames: 319, 204160 bytes (L16 audio)</pre>
+  </div></details>
+  <details class="more"><summary>Service logs <small>call-engine, voice-app, Decision Engine · scrubbed</small></summary><div class="in"><h4 class="lh">call-engine</h4><pre class="code">22:12:05.599  INFO  call accepted              call_id=1796076725139367983-1@127.0.0.1 call_sid=229964b5-097c-4569-982c-a712bd8a1942 app=ws://127.0.0.1:8100
+22:12:05.602  INFO  listen stream connected    target=127.0.0.1:8100
+22:12:18.977  INFO  listen stream closed       call_id=1796076725139367983-1@127.0.0.1 code=1000 reason=
+22:12:18.979  INFO  call ended                 call_id=1796076725139367983-1@127.0.0.1 call_sid=229964b5-097c-4569-982c-a712bd8a1942</pre><h4 class="lh">voice-app</h4><pre class="code">INFO:     127.0.0.1:39222 - &quot;WebSocket /app&quot; [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:39228 - &quot;WebSocket /media/&lt;redacted&gt;&quot; [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:53288 - &quot;GET /metrics HTTP/1.1&quot; 200 OK</pre><h4 class="lh">decision-engine</h4><pre class="code">INFO:     127.0.0.1:56940 - &quot;POST /v1/decide HTTP/1.1&quot; 200 OK</pre></div></details>
+  <details class="more"><summary>voice-app call log and metrics deltas <small>voiceapp_call_log.json · /metrics before and after</small></summary><div class="in">
+    <div class="tbl"><table><tr><th>Counter</th><th>Port</th><th>Delta this call</th></tr><tr><td><code>sip_invites_total</code></td><td>9001</td><td class='num'>1</td></tr><tr><td><code>sip_answered_total</code></td><td>9001</td><td class='num'>1</td></tr><tr><td><code>rtp_packets_in_total</code></td><td>9001</td><td class='num'>336</td></tr><tr><td><code>rtp_packets_out_total</code></td><td>9001</td><td class='num'>310</td></tr><tr><td><code>rtp_silence_frames_out_total</code></td><td>9001</td><td class='num'>359</td></tr><tr><td><code>stream_frames_in_total</code></td><td>9001</td><td class='num'>310</td></tr><tr><td><code>stream_frames_out_total</code></td><td>9001</td><td class='num'>336</td></tr><tr><td><code>stream_kill_audio_total</code></td><td>9001</td><td class='num'>1</td></tr></table></div>
+    <pre class="code">{
+  &quot;call_sid&quot;: &quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,
+  &quot;startedAt&quot;: 1796076725.599145,
+  &quot;turns&quot;: [
+    {
+      &quot;at&quot;: 1796076734.5661516,
+      &quot;turnId&quot;: &quot;t-01&quot;,
+      &quot;node&quot;: &quot;confirm&quot;,
+      &quot;prompt&quot;: &quot;So Friday at 2pm. Shall I book it?&quot;,
+      &quot;source&quot;: &quot;voice&quot;,
+      &quot;answers&quot;: {
+        &quot;confirm&quot;: {
+          &quot;type&quot;: &quot;choice&quot;,
+          &quot;choice&quot;: &quot;yes&quot;,
+          &quot;confidence&quot;: 0.9064870282051762,
+          &quot;probabilities&quot;: {
+            &quot;yes&quot;: 0.9064870282051762,
+            &quot;no&quot;: 0.015746906548695434,
+            &quot;change&quot;: 0.05746076262022518,
+            &quot;other&quot;: 0.020305302625903195
+          }
+        },
+        &quot;wants_human&quot;: {
+          &quot;type&quot;: &quot;noul&quot;,
+          &quot;noul&quot;: 0.047705095839089745,
+          &quot;confidence&quot;: 0.9522949041609102
+        },
+        &quot;frustration&quot;: {
+          &quot;type&quot;: &quot;score&quot;,
+          &quot;score&quot;: 0.15500430033459184,
+          &quot;confidence&quot;: 0.8666970516446652,
+          &quot;legend&quot;: {
+            &quot;0&quot;: &quot;calm&quot;,
+            &quot;1&quot;: &quot;mild&quot;,
+            &quot;2&quot;: &quot;high&quot;,
+            &quot;3&quot;: &quot;angry&quot;
+          },
+          &quot;probabilities&quot;: {
+            &quot;0&quot;: 0.8666970516446652,
+            &quot;1&quot;: 0.11532564337731015,
+            &quot;2&quot;: 0.014253257976792512,
+            &quot;3&quot;: 0.0037240470012322234
+          }
+        }
+      },
+      &quot;bargedIn&quot;: true,
+      &quot;timing&quot;: {
+        &quot;speechEndToDecisionMs&quot;: 901,
+        &quot;engineMs&quot;: 892
+      },
+      &quot;usage&quot;: {
+        &quot;decisionEstUsd&quot;: 4.0900000000000005e-05,
+        &quot;ttsChars&quot;: 34.0
+      },
+      &quot;error&quot;: null,
+      &quot;outcome&quot;: &quot;answered&quot;
+    },
+    {
+      &quot;at&quot;: 1796076734.5665689,
+      &quot;turnId&quot;: &quot;t-01&quot;,
+      &quot;node&quot;: &quot;confirm&quot;,
+      &quot;outcome&quot;: &quot;booked&quot;,
+      &quot;slot&quot;: &quot;Friday at 2pm&quot;
+    }
+  ],
+  &quot;reason&quot;: &quot;booked&quot;,
+  &quot;first_prompt_ms&quot;: 649,
+  &quot;endedAt&quot;: 1796076738.9764993
+}</pre>
+  </div></details>
+  <details class="more"><summary>SIPp run output <small>call_script_output.txt</small></summary><div class="in"><pre class="code">Resolving remote host &#x27;127.0.0.1&#x27;... Done.
+2026-11-30	22:12:05.490246	1796076725.490246: SIPp now prefers looking for pcap/rtpstream files next to the scenario. pcap/yes-book-it_pcmu.pcap couldn&#x27;t be found next to the scenario, falling back to using the current working directory
+------------------------------ Scenario Screen -------- [1-9]: Change Screen --
+  Call rate (length)   Port   Total-time  Total-calls  Remote-host
+  10.0(0 ms)/1.000s   5061      13.48 s            1  127.0.0.1:15060(UDP)
+
+  Call limit 1 hit, 0.0 s period          0 ms scheduler resolution            
+  0 calls (limit 90)                      Peak was 1 calls, after 0 s
+  0 Running, 3 Paused, 49 Woken up
+  0 dead call msg (discarded)             0 out-of-call msg (discarded)
+  0 open sockets                          0/0/0 UDP errors (send/recv/cong)
+  0 open sockets                          0/0/0 UDP errors (send/recv/cong)
+
+                                 Messages  Retrans   Timeout   Unexpected-Msg
+0 :      INVITE ----------&gt;         1         0         0                            
+1 :         100 &lt;----------         0         0         0         0                  
+2 :         180 &lt;----------         0         0         0         0                  
+3 :         200 &lt;----------  E-RTD1 1         0         0         0                  
+4 :         ACK ----------&gt;         1         0                                      
+5 :       Pause [   3000ms]         1                             0        
+6 :              [ NOP ]              
+7 :         BYE &lt;----------         1         0         0         0                  
+
+8 :         200 ----------&gt;         1         0                                      
+------------------------------ Test Terminated --------------------------------
+----------------------------- Statistics Screen ------- [1-9]: Change Screen --
+  Start Time             | 2026-11-30	22:12:05.489982	1796076725.489982         
+  Last Reset Time        | 2026-11-30	22:12:18.979508	1796076738.979508         
+  Current Time           | 2026-11-30	22:12:18.979609	1796076738.979609         
+-------------------------+---------------------------+--------------------------
+  Counter Name           | Periodic value            | Cumulative value
+-------------------------+---------------------------+--------------------------
+  Elapsed Time           | 00:00:00:000000           | 00:00:00:000000          
+  Call Rate              |    0.000 cps              |    0.074 cps             
+-------------------------+---------------------------+--------------------------
+  Incoming calls created |        0                  |        0                 
+  Outgoing calls created |        0                  |        1                 
+  Total Calls created    |                           |        1                 
+  Current Calls          |        0                  |                          
+-------------------------+---------------------------+--------------------------
+  Successful call        |        0                  |        1                 
+  Failed call            |        0                  |        0                 
+-------------------------+---------------------------+--------------------------
+  Response Time 1        | 00:00:00:000000           | 00:00:00:000000          
+  Call Length            | 00:00:00:000000           | 00:00:00:000000          
+------------------------------ Test Terminated --------------------------------
+call duration (INVITE to BYE answered, incl. container start): 14.0 s
+call log: /tmp/tmp.MVM33XhHAy/calls/229964b5-097c-4569-982c-a712bd8a1942.json
+{&quot;call_sid&quot;:&quot;229964b5-097c-4569-982c-a712bd8a1942&quot;,&quot;reason&quot;:&quot;booked&quot;,&quot;first_prompt_ms&quot;:649}
+turns (decision per voice turn; speech end -&gt; decision in ms, engine part in ms):
+  t-01 source=voice confirm=yes p=0.9064870282051762 wants_human_noul=0.047705095839089745 speechEndToDecisionMs=901 engineMs=892 outcome=answered
+first_prompt_ms (media connect -&gt; first prompt frame) = 649
+reason=booked expected=booked
+VOICEJEV PASS (yes-book-it)
+</pre></div></details>
+</section>
+<section class="slide" id="call-2">
+  <div class="sh"><span class="sn">05</span><span class="eyebrow">Call 2 of 3 · <code>angry-wants-human</code></span></div>
+  <h2>Caller wants a person: outcome <span class="pill p-amber big">transfer</span> </h2>
+  <p class="lede2">Bot asks <q>So Friday at 2pm. Shall I book it?</q> The caller's recorded clip is played back by SIPp. Gemini decides <b>no</b> with p=0.558, wants_human 0.914.</p>
+  <div class="callgrid">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_angry-wants-human.mp4"></video>
+      <figcaption>Rendered from the capture: bot and caller waveforms, spectrogram, event captions. Press play for sound.</figcaption></figure>
+    <div class="side">
+      <div class="kpis">
+        <div><b>1180 ms</b><span>speech end to decision</span></div>
+        <div><b>117 ms</b><span>200 OK to first bot audio</span></div>
+        <div><b>3 ms</b><span>INVITE to 200 OK</span></div>
+        <div><b>18.6 s</b><span>INVITE to BYE</span></div>
+      </div>
+      <div class="probs"><div class="ph">Decision Engine output (Gemini)</div><div class="pb"><span>yes</span><i style="width:1.0%"></i><b>0.010</b></div><div class="pb top"><span>no</span><i style="width:55.8%"></i><b>0.558</b></div><div class="pb"><span>change</span><i style="width:10.3%"></i><b>0.103</b></div><div class="pb"><span>other</span><i style="width:32.9%"></i><b>0.329</b></div><div class="pb wh top"><span>wants_human</span><i style="width:91.4%"></i><b>0.914</b></div></div>
+    </div>
+  </div>
+  <div class="tl" role="img" aria-label="Call timeline, 18.6 seconds">
+  <div class="lane"><span class="ln">Bot</span><div class="trk"><i class="seg bot" style="left:0.64%;width:8.15%" title="bot audio 0.12-1.64 s"></i><i class="seg bot" style="left:11.69%;width:3.54%" title="bot audio 2.18-2.84 s"></i><i class="seg bot" style="left:90.08%;width:9.12%" title="bot audio 16.8-18.5 s"></i></div></div>
+  <div class="lane"><span class="ln">Caller</span><div class="trk"><i class="seg caller" style="left:18.77%;width:59.09%" title="caller speech 3.5-14.52 s"></i></div></div>
+  <div class="lane"><span class="ln"></span><div class="trk marks"><b class="mk sip" style="left:0.02%"><span>200 OK 0.00s</span></b><b class="mk dec" style="left:87.35%"><span>decision 16.29s</span></b><b class="mk sip" style="left:100.00%"><span>BYE 18.65s</span></b></div></div>
+  <div class="lane"><span class="ln"></span><div class="trk ticks"><em style="left:0.00%">0s</em><em style="left:10.72%">2s</em><em style="left:21.45%">4s</em><em style="left:32.17%">6s</em><em style="left:42.90%">8s</em><em style="left:53.62%">10s</em><em style="left:64.34%">12s</em><em style="left:75.07%">14s</em><em style="left:85.79%">16s</em><em style="left:96.51%">18s</em></div></div>
+</div>
+  <div class="legend"><span><i style="background:var(--bot)"></i>bot audio (from RTP)</span><span><i style="background:var(--blue)"></i>caller speech (from RTP)</span><span><i style="background:var(--green)"></i>decision</span><span><i style="background:var(--muted)"></i>SIP</span></div>
+  <details class="more"><summary>Audio and event timeline <small>stereo WAV decoded from the pcap · 11 events</small></summary><div class="in">
+    <p class="small">Left channel is the caller (what the engine received), right channel is the bot (what the phone heard). Both are 8 kHz PCMU decoded by SSRC from the capture.</p>
+    <audio controls preload="none" src="media/angry-wants-human_stereo.wav"></audio>
+    <ol class="evl"><li class="k-sip"><time>+0.000s</time><span>INVITE (PCMU + telephone-event)</span></li><li class="k-sip"><time>+0.003s</time><span>200 OK (SDP answer)</span></li><li class="k-sip"><time>+0.004s</time><span>ACK</span></li><li class="k-rtp"><time>+0.005s</time><span>first bot RTP packet (engine, may be silence)</span></li><li class="k-bot"><time>+0.120s</time><span>bot audio 1 starts (1.5s)</span></li><li class="k-bot"><time>+2.180s</time><span>bot audio 2 starts (0.7s)</span></li><li class="k-caller"><time>+3.500s</time><span>caller speech 1 starts</span></li><li class="k-caller"><time>+14.520s</time><span>caller speech 1 ends</span></li><li class="k-decision"><time>+16.290s</time><span>decision no p=0.558 wants_human=0.914 (1180 ms after speech end)</span></li><li class="k-bot"><time>+16.800s</time><span>bot audio 3 starts (1.7s)</span></li><li class="k-sip"><time>+18.650s</time><span>BYE (from engine)</span></li></ol>
+  </div></details>
+  <details class="more"><summary>SIP ladder and raw SIP messages <small>sip_ladder.mmd · sip_messages.txt</small></summary><div class="in">
+    <div class="plate"><pre class="mermaid">sequenceDiagram
+  participant C as SIPp caller
+  participant E as call-engine (rvoip)
+  C-&gt;&gt;E: INVITE (SDP PCMU+telephone-event) [+0.000s]
+  E--&gt;&gt;C: 200 OK (INVITE) (SDP PCMU+telephone-event) [+0.003s]
+  C-&gt;&gt;E: ACK [+0.004s]
+  E-&gt;&gt;C: RTP PCMU engine to caller, 933 pkts [+0.005s first]
+  Note over C,E: first bot audio (non-silent) +0.120s
+  C-&gt;&gt;E: RTP PCMU caller to engine, 704 pkts [+3.008s first]
+  Note over C,E: caller speech 3.50s to 14.52s
+  E-&gt;&gt;C: BYE [+18.650s]
+  C--&gt;&gt;E: 200 OK (BYE) [+18.651s]
+</pre></div>
+    <pre class="code">#### t=+0.000s caller-&gt;engine
+INVITE sip:service@127.0.0.1:15060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767467885506391i
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;
+Call-ID: 1796076746788550639-1@127.0.0.1
+CSeq: 1 INVITE
+Contact: sip:sipp@127.0.0.1:5061
+Max-Forwards: 70
+Content-Type: application/sdp
+Content-Length:   197
+
+v=0
+o=user1 53655765 2353687637 IN IP4 127.0.0.1
+s=-
+c=IN IP4 127.0.0.1
+t=0 0
+m=audio 6000 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv
+
+#### t=+0.003s engine-&gt;caller
+SIP/2.0 200 OK
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;;tag=c9a219eb
+Call-ID: 1796076746788550639-1@127.0.0.1
+CSeq: 1 INVITE
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767467885506391i;received=127.0.0.1
+Content-Length: 203
+Content-Type: application/sdp
+Contact: &lt;sip:server@127.0.0.1:15060&gt;
+Session-Expires: 1200;refresher=uas
+
+v=0
+o=- 12064740268947077259 2 IN IP4 127.0.0.1
+s=Session
+c=IN IP4 127.0.0.1
+t=0 0
+m=audio 20001 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+
+#### t=+0.004s caller-&gt;engine
+ACK sip:service@127.0.0.1:15060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767467885506391a
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;;tag=c9a219eb
+Call-ID: 1796076746788550639-1@127.0.0.1
+CSeq: 1 ACK
+Max-Forwards: 70
+Content-Length: 0
+
+
+#### t=+18.650s engine-&gt;caller
+BYE sip:sipp@127.0.0.1:5061 SIP/2.0
+From: &lt;sip:service@127.0.0.1:15060&gt;;tag=c9a219eb
+To: &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+Call-ID: 1796076746788550639-1@127.0.0.1
+CSeq: 1 BYE
+Via: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-0f08bac095bb4c18ba7f52e35ac4ddaf;rport
+Max-Forwards: 70
+Content-Length: 0
+
+
+#### t=+18.651s caller-&gt;engine
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-0f08bac095bb4c18ba7f52e35ac4ddaf;rport
+From: &lt;sip:service@127.0.0.1:15060&gt;;tag=c9a219eb
+To: &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+Call-ID: 1796076746788550639-1@127.0.0.1
+CSeq: 1 BYE
+Contact: &lt;sip:127.0.0.1:5061;transport=UDP&gt;
+Content-Length: 0
+
+
+</pre>
+  </div></details>
+  <details class="more"><summary>call-app socket and media socket frames <small>ws_frames.txt, decoded from TCP 8100</small></summary><div class="in">
+    <p class="small">Media-socket URL token replaced with <code>[token]</code>. Binary L16 frames are counted, not shown.</p>
+    <pre class="code">==== connection client-port 52310: GET /app (t=+0.001s) ====
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;application_sid&quot;: &quot;ws://127.0.0.1:8100&quot;,
+    &quot;call_id&quot;: &quot;1796076746788550639-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+    &quot;call_status&quot;: &quot;trying&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;originating_sip_ip&quot;: &quot;127.0.0.1&quot;,
+    &quot;sip&quot;: {
+      &quot;headers&quot;: {
+        &quot;CSeq&quot;: &quot;1 INVITE&quot;,
+        &quot;Call-ID&quot;: &quot;1796076746788550639-1@127.0.0.1&quot;,
+        &quot;Contact&quot;: &quot;&lt;sip:sipp@127.0.0.1:5061&gt;&quot;,
+        &quot;Content-Length&quot;: &quot;197&quot;,
+        &quot;Content-Type&quot;: &quot;application/sdp&quot;,
+        &quot;From&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+        &quot;Max-Forwards&quot;: &quot;70&quot;,
+        &quot;To&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;,
+        &quot;Via&quot;: &quot;SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767467885506391i&quot;
+      }
+    },
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;865d34fb-ec48-49fb-be33-313f3dd4810b&quot;,
+  &quot;type&quot;: &quot;session:new&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076746788550639-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+    &quot;call_status&quot;: &quot;in-progress&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;2ff690ab-e93f-4e0f-aa09-4b5688315e96&quot;,
+  &quot;type&quot;: &quot;call:status&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076746788550639-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+    &quot;call_status&quot;: &quot;in-progress&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;reason&quot;: &quot; (1000)&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;hook&quot;: &quot;voicejev&quot;,
+  &quot;msgid&quot;: &quot;8335e6f4-3070-4ab1-a890-561af082f8da&quot;,
+  &quot;type&quot;: &quot;verb:hook&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076746788550639-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+    &quot;call_status&quot;: &quot;completed&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;92be3e23-34c9-4f95-baa1-958c8399140e&quot;,
+  &quot;type&quot;: &quot;call:status&quot;
+}
+[app client-&gt;server] CLOSE
+[app server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;ack&quot;,
+  &quot;msgid&quot;: &quot;865d34fb-ec48-49fb-be33-313f3dd4810b&quot;,
+  &quot;data&quot;: [
+    {
+      &quot;verb&quot;: &quot;listen&quot;,
+      &quot;url&quot;: &quot;ws://127.0.0.1:8100/media/[token]&quot;,
+      &quot;sampleRate&quot;: 16000,
+      &quot;mixType&quot;: &quot;mono&quot;,
+      &quot;bidirectionalAudio&quot;: {
+        &quot;enabled&quot;: true,
+        &quot;streaming&quot;: true,
+        &quot;sampleRate&quot;: 16000
+      },
+      &quot;passDtmf&quot;: true,
+      &quot;actionHook&quot;: &quot;voicejev&quot;
+    }
+  ]
+}
+[app server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;ack&quot;,
+  &quot;msgid&quot;: &quot;8335e6f4-3070-4ab1-a890-561af082f8da&quot;,
+  &quot;data&quot;: [
+    {
+      &quot;verb&quot;: &quot;hangup&quot;
+    }
+  ]
+}
+[app server-&gt;client] CLOSE
+==== connection client-port 52314: GET /media/[token] (t=+0.004s) ====
+[media client-&gt;server] TEXT
+{
+  &quot;callId&quot;: &quot;1796076746788550639-1@127.0.0.1&quot;,
+  &quot;callSid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+  &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+  &quot;metadata&quot;: {},
+  &quot;sampleRate&quot;: 16000,
+  &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+}
+[media client-&gt;server] CLOSE
+[media client-&gt;server] BINARY frames: 704, 450560 bytes (L16 audio)
+[media server-&gt;client] CLOSE
+[media server-&gt;client] BINARY frames: 247, 158080 bytes (L16 audio)</pre>
+  </div></details>
+  <details class="more"><summary>Service logs <small>call-engine, voice-app, Decision Engine · scrubbed</small></summary><div class="in"><h4 class="lh">call-engine</h4><pre class="code">22:12:27.248  INFO  call accepted              call_id=1796076746788550639-1@127.0.0.1 call_sid=503b0b7a-bc59-4612-b97c-dacddb4d2c27 app=ws://127.0.0.1:8100
+22:12:27.250  INFO  listen stream connected    target=127.0.0.1:8100
+22:12:45.895  INFO  listen stream closed       call_id=1796076746788550639-1@127.0.0.1 code=1000 reason=
+22:12:45.896  INFO  call ended                 call_id=1796076746788550639-1@127.0.0.1 call_sid=503b0b7a-bc59-4612-b97c-dacddb4d2c27</pre><h4 class="lh">voice-app</h4><pre class="code">INFO:     127.0.0.1:52310 - &quot;WebSocket /app&quot; [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:52314 - &quot;WebSocket /media/&lt;redacted&gt;&quot; [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:43510 - &quot;GET /metrics HTTP/1.1&quot; 200 OK</pre><h4 class="lh">decision-engine</h4><pre class="code">INFO:     127.0.0.1:49688 - &quot;POST /v1/decide HTTP/1.1&quot; 200 OK</pre></div></details>
+  <details class="more"><summary>voice-app call log and metrics deltas <small>voiceapp_call_log.json · /metrics before and after</small></summary><div class="in">
+    <div class="tbl"><table><tr><th>Counter</th><th>Port</th><th>Delta this call</th></tr><tr><td><code>sip_invites_total</code></td><td>9001</td><td class='num'>1</td></tr><tr><td><code>sip_answered_total</code></td><td>9001</td><td class='num'>1</td></tr><tr><td><code>rtp_packets_in_total</code></td><td>9001</td><td class='num'>704</td></tr><tr><td><code>rtp_packets_out_total</code></td><td>9001</td><td class='num'>247</td></tr><tr><td><code>rtp_silence_frames_out_total</code></td><td>9001</td><td class='num'>686</td></tr><tr><td><code>stream_frames_in_total</code></td><td>9001</td><td class='num'>247</td></tr><tr><td><code>stream_frames_out_total</code></td><td>9001</td><td class='num'>704</td></tr><tr><td><code>stream_kill_audio_total</code></td><td>9001</td><td class='num'>0</td></tr></table></div>
+    <pre class="code">{
+  &quot;call_sid&quot;: &quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,
+  &quot;startedAt&quot;: 1796076747.247899,
+  &quot;turns&quot;: [
+    {
+      &quot;at&quot;: 1796076763.5350168,
+      &quot;turnId&quot;: &quot;t-01&quot;,
+      &quot;node&quot;: &quot;confirm&quot;,
+      &quot;prompt&quot;: &quot;So Friday at 2pm. Shall I book it?&quot;,
+      &quot;source&quot;: &quot;voice&quot;,
+      &quot;answers&quot;: {
+        &quot;confirm&quot;: {
+          &quot;type&quot;: &quot;choice&quot;,
+          &quot;choice&quot;: &quot;no&quot;,
+          &quot;confidence&quot;: 0.558120011580796,
+          &quot;probabilities&quot;: {
+            &quot;yes&quot;: 0.010223727898357219,
+            &quot;no&quot;: 0.558120011580796,
+            &quot;change&quot;: 0.10284402093116954,
+            &quot;other&quot;: 0.32881223958967726
+          }
+        },
+        &quot;wants_human&quot;: {
+          &quot;type&quot;: &quot;noul&quot;,
+          &quot;noul&quot;: 0.9138423522726703,
+          &quot;confidence&quot;: 0.9138423522726703
+        },
+        &quot;frustration&quot;: {
+          &quot;type&quot;: &quot;score&quot;,
+          &quot;score&quot;: 1.0,
+          &quot;confidence&quot;: 0.6935971653895187,
+          &quot;legend&quot;: {
+            &quot;0&quot;: &quot;calm&quot;,
+            &quot;1&quot;: &quot;mild&quot;,
+            &quot;2&quot;: &quot;high&quot;,
+            &quot;3&quot;: &quot;angry&quot;
+          },
+          &quot;probabilities&quot;: {
+            &quot;0&quot;: 0.0038552794608776907,
+            &quot;1&quot;: 0.04301403285930219,
+            &quot;2&quot;: 0.2595335222903015,
+            &quot;3&quot;: 0.6935971653895187
+          }
+        }
+      },
+      &quot;bargedIn&quot;: false,
+      &quot;timing&quot;: {
+        &quot;speechEndToDecisionMs&quot;: 1180,
+        &quot;engineMs&quot;: 1169
+      },
+      &quot;usage&quot;: {
+        &quot;decisionEstUsd&quot;: 6.27e-05,
+        &quot;ttsChars&quot;: 34.0
+      },
+      &quot;error&quot;: null,
+      &quot;outcome&quot;: &quot;answered&quot;
+    }
+  ],
+  &quot;reason&quot;: &quot;transfer&quot;,
+  &quot;first_prompt_ms&quot;: 0,
+  &quot;endedAt&quot;: 1796076765.894495
+}</pre>
+  </div></details>
+  <details class="more"><summary>SIPp run output <small>call_script_output.txt</small></summary><div class="in"><pre class="code">Resolving remote host &#x27;127.0.0.1&#x27;... Done.
+2026-11-30	22:12:27.140172	1796076747.140172: SIPp now prefers looking for pcap/rtpstream files next to the scenario. pcap/angry-wants-human_pcmu.pcap couldn&#x27;t be found next to the scenario, falling back to using the current working directory
+------------------------------ Scenario Screen -------- [1-9]: Change Screen --
+  Call rate (length)   Port   Total-time  Total-calls  Remote-host
+  10.0(0 ms)/1.000s   5061      18.75 s            1  127.0.0.1:15060(UDP)
+
+  Call limit 1 hit, 0.0 s period          0 ms scheduler resolution            
+  0 calls (limit 90)                      Peak was 1 calls, after 0 s
+  0 Running, 3 Paused, 67 Woken up
+  0 dead call msg (discarded)             0 out-of-call msg (discarded)
+  0 open sockets                          0/0/0 UDP errors (send/recv/cong)
+  0 open sockets                          0/0/0 UDP errors (send/recv/cong)
+
+                                 Messages  Retrans   Timeout   Unexpected-Msg
+0 :      INVITE ----------&gt;         1         0         0                            
+1 :         100 &lt;----------         0         0         0         0                  
+2 :         180 &lt;----------         0         0         0         0                  
+3 :         200 &lt;----------  E-RTD1 1         0         0         0                  
+4 :         ACK ----------&gt;         1         0                                      
+5 :       Pause [   3000ms]         1                             0        
+6 :              [ NOP ]              
+7 :         BYE &lt;----------         1         0         0         0                  
+
+8 :         200 ----------&gt;         1         0                                      
+------------------------------ Test Terminated --------------------------------
+----------------------------- Statistics Screen ------- [1-9]: Change Screen --
+  Start Time             | 2026-11-30	22:12:27.140013	1796076747.140013         
+  Last Reset Time        | 2026-11-30	22:12:45.896779	1796076765.896779         
+  Current Time           | 2026-11-30	22:12:45.896881	1796076765.896881         
+-------------------------+---------------------------+--------------------------
+  Counter Name           | Periodic value            | Cumulative value
+-------------------------+---------------------------+--------------------------
+  Elapsed Time           | 00:00:00:000000           | 00:00:00:000000          
+  Call Rate              |    0.000 cps              |    0.053 cps             
+-------------------------+---------------------------+--------------------------
+  Incoming calls created |        0                  |        0                 
+  Outgoing calls created |        0                  |        1                 
+  Total Calls created    |                           |        1                 
+  Current Calls          |        0                  |                          
+-------------------------+---------------------------+--------------------------
+  Successful call        |        0                  |        1                 
+  Failed call            |        0                  |        0                 
+-------------------------+---------------------------+--------------------------
+  Response Time 1        | 00:00:00:000000           | 00:00:00:000000          
+  Call Length            | 00:00:00:000000           | 00:00:00:000000          
+------------------------------ Test Terminated --------------------------------
+call duration (INVITE to BYE answered, incl. container start): 19.2 s
+call log: /tmp/tmp.MVM33XhHAy/calls/503b0b7a-bc59-4612-b97c-dacddb4d2c27.json
+{&quot;call_sid&quot;:&quot;503b0b7a-bc59-4612-b97c-dacddb4d2c27&quot;,&quot;reason&quot;:&quot;transfer&quot;,&quot;first_prompt_ms&quot;:0}
+turns (decision per voice turn; speech end -&gt; decision in ms, engine part in ms):
+  t-01 source=voice confirm=no p=0.558120011580796 wants_human_noul=0.9138423522726703 speechEndToDecisionMs=1180 engineMs=1169 outcome=answered
+first_prompt_ms (media connect -&gt; first prompt frame) = 0
+reason=transfer expected=transfer
+VOICEJEV PASS (angry-wants-human)
+</pre></div></details>
+</section>
+<section class="slide" id="call-3">
+  <div class="sh"><span class="sn">06</span><span class="eyebrow">Call 3 of 3 · <code>different-day</code></span></div>
+  <h2>Caller wants another day: outcome <span class="pill p-amber big">transfer</span> </h2>
+  <p class="lede2">Bot asks <q>So Friday at 2pm. Shall I book it?</q> The caller's recorded clip is played back by SIPp. Gemini decides <b>change</b> with p=0.851, wants_human 0.041.</p>
+  <div class="callgrid">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_different-day.mp4"></video>
+      <figcaption>Rendered from the capture: bot and caller waveforms, spectrogram, event captions. Press play for sound.</figcaption></figure>
+    <div class="side">
+      <div class="kpis">
+        <div><b>912 ms</b><span>speech end to decision</span></div>
+        <div><b>116 ms</b><span>200 OK to first bot audio</span></div>
+        <div><b>4 ms</b><span>INVITE to 200 OK</span></div>
+        <div><b>10.8 s</b><span>INVITE to BYE</span></div>
+      </div>
+      <div class="probs"><div class="ph">Decision Engine output (Gemini)</div><div class="pb"><span>yes</span><i style="width:0.1%"></i><b>0.001</b></div><div class="pb"><span>no</span><i style="width:13.7%"></i><b>0.137</b></div><div class="pb top"><span>change</span><i style="width:85.1%"></i><b>0.851</b></div><div class="pb"><span>other</span><i style="width:1.1%"></i><b>0.011</b></div><div class="pb wh"><span>wants_human</span><i style="width:4.1%"></i><b>0.041</b></div></div>
+    </div>
+  </div>
+  <div class="tl" role="img" aria-label="Call timeline, 10.8 seconds">
+  <div class="lane"><span class="ln">Bot</span><div class="trk"><i class="seg bot" style="left:1.11%;width:14.09%" title="bot audio 0.12-1.64 s"></i><i class="seg bot" style="left:20.21%;width:6.12%" title="bot audio 2.18-2.84 s"></i><i class="seg bot" style="left:82.71%;width:15.76%" title="bot audio 8.92-10.62 s"></i></div></div>
+  <div class="lane"><span class="ln">Caller</span><div class="trk"><i class="seg caller" style="left:30.04%;width:38.20%" title="caller speech 3.24-7.36 s"></i></div></div>
+  <div class="lane"><span class="ln"></span><div class="trk marks"><b class="mk sip" style="left:0.04%"><span>200 OK 0.00s</span></b><b class="mk dec" style="left:82.36%"><span>decision 8.88s</span></b><b class="mk sip" style="left:100.00%"><span>BYE 10.79s</span></b></div></div>
+  <div class="lane"><span class="ln"></span><div class="trk ticks"><em style="left:0.00%">0s</em><em style="left:18.54%">2s</em><em style="left:37.09%">4s</em><em style="left:55.63%">6s</em><em style="left:74.18%">8s</em><em style="left:92.72%">10s</em></div></div>
+</div>
+  <div class="legend"><span><i style="background:var(--bot)"></i>bot audio (from RTP)</span><span><i style="background:var(--blue)"></i>caller speech (from RTP)</span><span><i style="background:var(--green)"></i>decision</span><span><i style="background:var(--muted)"></i>SIP</span></div>
+  <details class="more"><summary>Audio and event timeline <small>stereo WAV decoded from the pcap · 11 events</small></summary><div class="in">
+    <p class="small">Left channel is the caller (what the engine received), right channel is the bot (what the phone heard). Both are 8 kHz PCMU decoded by SSRC from the capture.</p>
+    <audio controls preload="none" src="media/different-day_stereo.wav"></audio>
+    <ol class="evl"><li class="k-sip"><time>+0.000s</time><span>INVITE (PCMU + telephone-event)</span></li><li class="k-sip"><time>+0.004s</time><span>200 OK (SDP answer)</span></li><li class="k-sip"><time>+0.004s</time><span>ACK</span></li><li class="k-rtp"><time>+0.006s</time><span>first bot RTP packet (engine, may be silence)</span></li><li class="k-bot"><time>+0.120s</time><span>bot audio 1 starts (1.5s)</span></li><li class="k-bot"><time>+2.180s</time><span>bot audio 2 starts (0.7s)</span></li><li class="k-caller"><time>+3.240s</time><span>caller speech 1 starts</span></li><li class="k-caller"><time>+7.360s</time><span>caller speech 1 ends</span></li><li class="k-decision"><time>+8.883s</time><span>decision change p=0.851 wants_human=0.041 (912 ms after speech end)</span></li><li class="k-bot"><time>+8.920s</time><span>bot audio 3 starts (1.7s)</span></li><li class="k-sip"><time>+10.785s</time><span>BYE (from engine)</span></li></ol>
+  </div></details>
+  <details class="more"><summary>SIP ladder and raw SIP messages <small>sip_ladder.mmd · sip_messages.txt</small></summary><div class="in">
+    <div class="plate"><pre class="mermaid">sequenceDiagram
+  participant C as SIPp caller
+  participant E as call-engine (rvoip)
+  C-&gt;&gt;E: INVITE (SDP PCMU+telephone-event) [+0.000s]
+  E--&gt;&gt;C: 200 OK (INVITE) (SDP PCMU+telephone-event) [+0.004s]
+  C-&gt;&gt;E: ACK [+0.004s]
+  E-&gt;&gt;C: RTP PCMU engine to caller, 539 pkts [+0.006s first]
+  Note over C,E: first bot audio (non-silent) +0.120s
+  C-&gt;&gt;E: RTP PCMU caller to engine, 328 pkts [+3.009s first]
+  Note over C,E: caller speech 3.24s to 7.36s
+  E-&gt;&gt;C: BYE [+10.785s]
+  C--&gt;&gt;E: 200 OK (BYE) [+10.785s]
+</pre></div>
+    <pre class="code">#### t=+0.000s caller-&gt;engine
+INVITE sip:service@127.0.0.1:15060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767736899729191i
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;
+Call-ID: 1796076773689972919-1@127.0.0.1
+CSeq: 1 INVITE
+Contact: sip:sipp@127.0.0.1:5061
+Max-Forwards: 70
+Content-Type: application/sdp
+Content-Length:   197
+
+v=0
+o=user1 53655765 2353687637 IN IP4 127.0.0.1
+s=-
+c=IN IP4 127.0.0.1
+t=0 0
+m=audio 6000 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-16
+a=sendrecv
+
+#### t=+0.004s engine-&gt;caller
+SIP/2.0 200 OK
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;;tag=8f6f4aca
+Call-ID: 1796076773689972919-1@127.0.0.1
+CSeq: 1 INVITE
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767736899729191i;received=127.0.0.1
+Content-Length: 203
+Content-Type: application/sdp
+Contact: &lt;sip:server@127.0.0.1:15060&gt;
+Session-Expires: 1200;refresher=uas
+
+v=0
+o=- 10140106264703650164 2 IN IP4 127.0.0.1
+s=Session
+c=IN IP4 127.0.0.1
+t=0 0
+m=audio 20002 RTP/AVP 0 101
+a=rtpmap:0 PCMU/8000
+a=rtpmap:101 telephone-event/8000
+a=fmtp:101 0-15
+a=sendrecv
+
+#### t=+0.004s caller-&gt;engine
+ACK sip:service@127.0.0.1:15060 SIP/2.0
+Via: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767736899729191a
+From: sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+To: &lt;sip:service@127.0.0.1:15060&gt;;tag=8f6f4aca
+Call-ID: 1796076773689972919-1@127.0.0.1
+CSeq: 1 ACK
+Max-Forwards: 70
+Content-Length: 0
+
+
+#### t=+10.785s engine-&gt;caller
+BYE sip:sipp@127.0.0.1:5061 SIP/2.0
+From: &lt;sip:service@127.0.0.1:15060&gt;;tag=8f6f4aca
+To: &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+Call-ID: 1796076773689972919-1@127.0.0.1
+CSeq: 1 BYE
+Via: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-47a7b15abd5641918b4ef3bd46ab1acb;rport
+Max-Forwards: 70
+Content-Length: 0
+
+
+#### t=+10.785s caller-&gt;engine
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:15060;branch=z9hG4bK-47a7b15abd5641918b4ef3bd46ab1acb;rport
+From: &lt;sip:service@127.0.0.1:15060&gt;;tag=8f6f4aca
+To: &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031
+Call-ID: 1796076773689972919-1@127.0.0.1
+CSeq: 1 BYE
+Contact: &lt;sip:127.0.0.1:5061;transport=UDP&gt;
+Content-Length: 0
+
+
+</pre>
+  </div></details>
+  <details class="more"><summary>call-app socket and media socket frames <small>ws_frames.txt, decoded from TCP 8100</small></summary><div class="in">
+    <p class="small">Media-socket URL token replaced with <code>[token]</code>. Binary L16 frames are counted, not shown.</p>
+    <pre class="code">==== connection client-port 43520: GET /app (t=+0.002s) ====
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;application_sid&quot;: &quot;ws://127.0.0.1:8100&quot;,
+    &quot;call_id&quot;: &quot;1796076773689972919-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+    &quot;call_status&quot;: &quot;trying&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;originating_sip_ip&quot;: &quot;127.0.0.1&quot;,
+    &quot;sip&quot;: {
+      &quot;headers&quot;: {
+        &quot;CSeq&quot;: &quot;1 INVITE&quot;,
+        &quot;Call-ID&quot;: &quot;1796076773689972919-1@127.0.0.1&quot;,
+        &quot;Contact&quot;: &quot;&lt;sip:sipp@127.0.0.1:5061&gt;&quot;,
+        &quot;Content-Length&quot;: &quot;197&quot;,
+        &quot;Content-Type&quot;: &quot;application/sdp&quot;,
+        &quot;From&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+        &quot;Max-Forwards&quot;: &quot;70&quot;,
+        &quot;To&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;,
+        &quot;Via&quot;: &quot;SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK17960767736899729191i&quot;
+      }
+    },
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;f2847c4e-b979-47fd-8623-298540497cd9&quot;,
+  &quot;type&quot;: &quot;session:new&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076773689972919-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+    &quot;call_status&quot;: &quot;in-progress&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;cec99bf6-b2b6-40c3-9b5e-cc170659d8b0&quot;,
+  &quot;type&quot;: &quot;call:status&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076773689972919-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+    &quot;call_status&quot;: &quot;in-progress&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;reason&quot;: &quot; (1000)&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;hook&quot;: &quot;voicejev&quot;,
+  &quot;msgid&quot;: &quot;61767a6e-a780-450a-9bfc-0c604ae7d952&quot;,
+  &quot;type&quot;: &quot;verb:hook&quot;
+}
+[app client-&gt;server] TEXT
+{
+  &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+  &quot;data&quot;: {
+    &quot;account_sid&quot;: &quot;media-engine-dev&quot;,
+    &quot;call_id&quot;: &quot;1796076773689972919-1@127.0.0.1&quot;,
+    &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+    &quot;call_status&quot;: &quot;completed&quot;,
+    &quot;direction&quot;: &quot;inbound&quot;,
+    &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+    &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+  },
+  &quot;msgid&quot;: &quot;bd8d698a-acae-4688-b172-356e593e475e&quot;,
+  &quot;type&quot;: &quot;call:status&quot;
+}
+[app client-&gt;server] CLOSE
+[app server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;ack&quot;,
+  &quot;msgid&quot;: &quot;f2847c4e-b979-47fd-8623-298540497cd9&quot;,
+  &quot;data&quot;: [
+    {
+      &quot;verb&quot;: &quot;listen&quot;,
+      &quot;url&quot;: &quot;ws://127.0.0.1:8100/media/[token]&quot;,
+      &quot;sampleRate&quot;: 16000,
+      &quot;mixType&quot;: &quot;mono&quot;,
+      &quot;bidirectionalAudio&quot;: {
+        &quot;enabled&quot;: true,
+        &quot;streaming&quot;: true,
+        &quot;sampleRate&quot;: 16000
+      },
+      &quot;passDtmf&quot;: true,
+      &quot;actionHook&quot;: &quot;voicejev&quot;
+    }
+  ]
+}
+[app server-&gt;client] TEXT
+{
+  &quot;type&quot;: &quot;ack&quot;,
+  &quot;msgid&quot;: &quot;61767a6e-a780-450a-9bfc-0c604ae7d952&quot;,
+  &quot;data&quot;: [
+    {
+      &quot;verb&quot;: &quot;hangup&quot;
+    }
+  ]
+}
+[app server-&gt;client] CLOSE
+==== connection client-port 43532: GET /media/[token] (t=+0.005s) ====
+[media client-&gt;server] TEXT
+{
+  &quot;callId&quot;: &quot;1796076773689972919-1@127.0.0.1&quot;,
+  &quot;callSid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+  &quot;from&quot;: &quot;sipp &lt;sip:sipp@127.0.0.1:5061&gt;;tag=1SIPpTag031&quot;,
+  &quot;metadata&quot;: {},
+  &quot;sampleRate&quot;: 16000,
+  &quot;to&quot;: &quot;&lt;sip:service@127.0.0.1:15060&gt;&quot;
+}
+[media client-&gt;server] CLOSE
+[media client-&gt;server] BINARY frames: 328, 209920 bytes (L16 audio)
+[media server-&gt;client] CLOSE
+[media server-&gt;client] BINARY frames: 247, 158080 bytes (L16 audio)</pre>
+  </div></details>
+  <details class="more"><summary>Service logs <small>call-engine, voice-app, Decision Engine · scrubbed</small></summary><div class="in"><h4 class="lh">call-engine</h4><pre class="code">22:12:54.110  INFO  call accepted              call_id=1796076773689972919-1@127.0.0.1 call_sid=87fea534-68bf-4064-8ad0-c6d30876af5d app=ws://127.0.0.1:8100
+22:12:54.112  INFO  listen stream connected    target=127.0.0.1:8100
+22:13:04.890  INFO  listen stream closed       call_id=1796076773689972919-1@127.0.0.1 code=1000 reason=
+22:13:04.891  INFO  call ended                 call_id=1796076773689972919-1@127.0.0.1 call_sid=87fea534-68bf-4064-8ad0-c6d30876af5d</pre><h4 class="lh">voice-app</h4><pre class="code">INFO:     127.0.0.1:43520 - &quot;WebSocket /app&quot; [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:43532 - &quot;WebSocket /media/&lt;redacted&gt;&quot; [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37886 - &quot;GET /metrics HTTP/1.1&quot; 200 OK</pre><h4 class="lh">decision-engine</h4><pre class="code">INFO:     127.0.0.1:47494 - &quot;POST /v1/decide HTTP/1.1&quot; 200 OK</pre></div></details>
+  <details class="more"><summary>voice-app call log and metrics deltas <small>voiceapp_call_log.json · /metrics before and after</small></summary><div class="in">
+    <div class="tbl"><table><tr><th>Counter</th><th>Port</th><th>Delta this call</th></tr><tr><td><code>sip_invites_total</code></td><td>9001</td><td class='num'>1</td></tr><tr><td><code>sip_answered_total</code></td><td>9001</td><td class='num'>1</td></tr><tr><td><code>rtp_packets_in_total</code></td><td>9001</td><td class='num'>328</td></tr><tr><td><code>rtp_packets_out_total</code></td><td>9001</td><td class='num'>247</td></tr><tr><td><code>rtp_silence_frames_out_total</code></td><td>9001</td><td class='num'>292</td></tr><tr><td><code>stream_frames_in_total</code></td><td>9001</td><td class='num'>247</td></tr><tr><td><code>stream_frames_out_total</code></td><td>9001</td><td class='num'>328</td></tr><tr><td><code>stream_kill_audio_total</code></td><td>9001</td><td class='num'>0</td></tr></table></div>
+    <pre class="code">{
+  &quot;call_sid&quot;: &quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,
+  &quot;startedAt&quot;: 1796076774.109641,
+  &quot;turns&quot;: [
+    {
+      &quot;at&quot;: 1796076782.9891,
+      &quot;turnId&quot;: &quot;t-01&quot;,
+      &quot;node&quot;: &quot;confirm&quot;,
+      &quot;prompt&quot;: &quot;So Friday at 2pm. Shall I book it?&quot;,
+      &quot;source&quot;: &quot;voice&quot;,
+      &quot;answers&quot;: {
+        &quot;confirm&quot;: {
+          &quot;type&quot;: &quot;choice&quot;,
+          &quot;choice&quot;: &quot;change&quot;,
+          &quot;confidence&quot;: 0.8510089316224061,
+          &quot;probabilities&quot;: {
+            &quot;yes&quot;: 0.0008517025688043205,
+            &quot;no&quot;: 0.13692776471714074,
+            &quot;change&quot;: 0.8510089316224061,
+            &quot;other&quot;: 0.011211601091648937
+          }
+        },
+        &quot;wants_human&quot;: {
+          &quot;type&quot;: &quot;noul&quot;,
+          &quot;noul&quot;: 0.041082861600475494,
+          &quot;confidence&quot;: 0.9589171383995245
+        },
+        &quot;frustration&quot;: {
+          &quot;type&quot;: &quot;score&quot;,
+          &quot;score&quot;: 0.3660501144745211,
+          &quot;confidence&quot;: 0.6931670374545467,
+          &quot;legend&quot;: {
+            &quot;0&quot;: &quot;calm&quot;,
+            &quot;1&quot;: &quot;mild&quot;,
+            &quot;2&quot;: &quot;high&quot;,
+            &quot;3&quot;: &quot;angry&quot;
+          },
+          &quot;probabilities&quot;: {
+            &quot;0&quot;: 0.6931670374545467,
+            &quot;1&quot;: 0.2545329721551273,
+            &quot;2&quot;: 0.04538282885158417,
+            &quot;3&quot;: 0.006917161538741819
+          }
+        }
+      },
+      &quot;bargedIn&quot;: false,
+      &quot;timing&quot;: {
+        &quot;speechEndToDecisionMs&quot;: 912,
+        &quot;engineMs&quot;: 906
+      },
+      &quot;usage&quot;: {
+        &quot;decisionEstUsd&quot;: 4.0600000000000004e-05,
+        &quot;ttsChars&quot;: 34.0
+      },
+      &quot;error&quot;: null,
+      &quot;outcome&quot;: &quot;answered&quot;
+    }
+  ],
+  &quot;reason&quot;: &quot;transfer&quot;,
+  &quot;first_prompt_ms&quot;: 0,
+  &quot;endedAt&quot;: 1796076784.889838
+}</pre>
+  </div></details>
+  <details class="more"><summary>SIPp run output <small>call_script_output.txt</small></summary><div class="in"><pre class="code">Resolving remote host &#x27;127.0.0.1&#x27;... Done.
+2026-11-30	22:12:54.003374	1796076774.003374: SIPp now prefers looking for pcap/rtpstream files next to the scenario. pcap/different-day_pcmu.pcap couldn&#x27;t be found next to the scenario, falling back to using the current working directory
+------------------------------ Scenario Screen -------- [1-9]: Change Screen --
+  Call rate (length)   Port   Total-time  Total-calls  Remote-host
+  10.0(0 ms)/1.000s   5061      10.88 s            1  127.0.0.1:15060(UDP)
+
+  Call limit 1 hit, 0.0 s period          0 ms scheduler resolution            
+  0 calls (limit 90)                      Peak was 1 calls, after 0 s
+  0 Running, 3 Paused, 40 Woken up
+  0 dead call msg (discarded)             0 out-of-call msg (discarded)
+  0 open sockets                          0/0/0 UDP errors (send/recv/cong)
+  0 open sockets                          0/0/0 UDP errors (send/recv/cong)
+
+                                 Messages  Retrans   Timeout   Unexpected-Msg
+0 :      INVITE ----------&gt;         1         0         0                            
+1 :         100 &lt;----------         0         0         0         0                  
+2 :         180 &lt;----------         0         0         0         0                  
+3 :         200 &lt;----------  E-RTD1 1         0         0         0                  
+4 :         ACK ----------&gt;         1         0                                      
+5 :       Pause [   3000ms]         1                             0        
+6 :              [ NOP ]              
+7 :         BYE &lt;----------         1         0         0         0                  
+
+8 :         200 ----------&gt;         1         0                                      
+------------------------------ Test Terminated --------------------------------
+----------------------------- Statistics Screen ------- [1-9]: Change Screen --
+  Start Time             | 2026-11-30	22:12:54.003225	1796076774.003225         
+  Last Reset Time        | 2026-11-30	22:13:04.892046	1796076784.892046         
+  Current Time           | 2026-11-30	22:13:04.892114	1796076784.892114         
+-------------------------+---------------------------+--------------------------
+  Counter Name           | Periodic value            | Cumulative value
+-------------------------+---------------------------+--------------------------
+  Elapsed Time           | 00:00:00:000000           | 00:00:00:000000          
+  Call Rate              |    0.000 cps              |    0.092 cps             
+-------------------------+---------------------------+--------------------------
+  Incoming calls created |        0                  |        0                 
+  Outgoing calls created |        0                  |        1                 
+  Total Calls created    |                           |        1                 
+  Current Calls          |        0                  |                          
+-------------------------+---------------------------+--------------------------
+  Successful call        |        0                  |        1                 
+  Failed call            |        0                  |        0                 
+-------------------------+---------------------------+--------------------------
+  Response Time 1        | 00:00:00:000000           | 00:00:00:000000          
+  Call Length            | 00:00:00:000000           | 00:00:00:000000          
+------------------------------ Test Terminated --------------------------------
+call duration (INVITE to BYE answered, incl. container start): 11.3 s
+call log: /tmp/tmp.MVM33XhHAy/calls/87fea534-68bf-4064-8ad0-c6d30876af5d.json
+{&quot;call_sid&quot;:&quot;87fea534-68bf-4064-8ad0-c6d30876af5d&quot;,&quot;reason&quot;:&quot;transfer&quot;,&quot;first_prompt_ms&quot;:0}
+turns (decision per voice turn; speech end -&gt; decision in ms, engine part in ms):
+  t-01 source=voice confirm=change p=0.8510089316224061 wants_human_noul=0.041082861600475494 speechEndToDecisionMs=912 engineMs=906 outcome=answered
+first_prompt_ms (media connect -&gt; first prompt frame) = 0
+reason=transfer expected=transfer
+VOICEJEV PASS (different-day)
+</pre></div></details>
+</section>
+
+<section class="slide" id="sequence">
+  <div class="sh"><span class="sn">07</span><span class="eyebrow">API sequence · call 1</span></div>
+  <h2>Every hop of the yes-book-it call, with real offsets from the INVITE</h2>
+  <p class="lede2">SIP, WebSocket and RTP times come from the packet capture. Steps inside call-engine (rvoip handing over the call, the bridge) are in one process now, so their times come from its log. There is no gRPC left to capture.</p>
+  <div class="plate"><pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant C as SIPp caller
+  participant RV as call-engine: rvoip
+  participant EC as call-engine: engine-calls + bridge
+  participant VA as voice-app
+  participant DE as Decision Engine
+  participant X as Gemini / Cloudflare
+  C->>RV: INVITE, SDP PCMU + telephone-event [+0.000]
+  RV->>EC: incoming call (route by To user)
+  EC->>VA: ws /app session:new [+0.002 cap]
+  VA-->>EC: ack, verb listen (16 kHz, bidirectional)
+  EC->>RV: accept
+  RV-->>C: 200 OK, SDP with the call's RTP port [+0.005]
+  C->>RV: ACK [+0.005]
+  EC->>VA: ws /media metadata {callSid, sampleRate 16000} [+0.006 cap]
+  RV->>C: RTP PCMU from +0.006 (silence until audio)
+  VA->>X: TTS "So Friday at 2pm. Shall I book it?" (cold)
+  VA->>EC: L16 16 kHz frames
+  EC->>RV: 8 kHz frames
+  RV->>C: RTP, first bot audio [+0.760]
+  C->>RV: RTP caller speech [+3.22 to +7.34]
+  RV->>EC: 8 kHz frames
+  EC->>VA: L16 16 kHz frames
+  VA->>EC: killAudio (barge-in on the prompt)
+  VA->>DE: POST /v1/decide
+  DE->>X: Gemini
+  DE-->>VA: confirm=yes 0.906, wants_human 0.048 [+8.972, 901 ms after speech end]
+  VA->>X: TTS "Done, you are booked for Friday at 2pm." / "Thank you, goodbye."
+  RV->>C: RTP bot reply [+9.98 to +13.38]
+  EC->>VA: verb:hook (listen ended)
+  VA-->>EC: ack, verb hangup
+  EC->>RV: hangup
+  RV->>C: BYE [+13.384]
+  C-->>RV: 200 OK [+13.384]
+  EC->>VA: call:status completed, close [+13.385 log: call ended]
+</pre></div>
+  <details class="more"><summary>Where each time comes from <small>pcap, ws_frames.txt, call-engine log, voice-app call log</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Step</th><th>Source</th></tr>
+      <tr><td>INVITE, 200, ACK, BYE, 200</td><td><code>call.pcap</code> → <code>sip_messages.txt</code></td></tr>
+      <tr><td>ws /app open at +0.002 s, ws /media open at +0.006 s, all text frames</td><td><code>call.pcap</code> TCP 8100 → <code>ws_frames.txt</code></td></tr>
+      <tr><td>call accepted (+0.005), listen stream connected (+0.008), call ended (+13.385)</td><td><code>log_call-engine.txt</code></td></tr>
+      <tr><td>Decision time and probabilities</td><td><code>voiceapp_call_log.json</code></td></tr>
+      <tr><td>Bot audio and caller speech spans</td><td>RTP energy in the capture (RMS over 150), not voice-app's VAD</td></tr>
+    </table></div>
+    <p class="small">The app socket opens before the 200 OK: call-engine asks the app first and only answers the call once the app has acked with a <code>listen</code> verb. If the app is down or silent for 4 s, the caller gets 480 instead of an answered call with dead air.</p>
+  </div></details>
+</section>
+
+<section class="slide" id="code">
+  <div class="sh"><span class="sn">08</span><span class="eyebrow">Code structure</span></div>
+  <h2>One service, four small crates, about 4,100 lines of our own Rust</h2>
+  <p class="lede2">call-engine wires rvoip to the call-app protocol (jambonz-compatible). The call control sits behind an in-process <code>CallControl</code> trait, so it can be split into its own service later if the Calls REST API needs that. There is no gRPC and no protobuf any more.</p>
+  <div class="plate"><pre class="mermaid">
+flowchart TB
+  subgraph SVC["services/"]
+    CE["call-engine<br/>voip · engine · bridge · media_io · 1,570 lines"]
+  end
+  subgraph CR["crates/"]
+    CAL["engine-calls<br/>call-app client, call state · 1,590"]
+    STR["engine-stream<br/>listen socket, playout · 458"]
+    MED["engine-media<br/>resampler · 57"]
+    COM["engine-common<br/>config, health, metrics, logs · 261"]
+  end
+  RV[("rvoip-sip 0.5.1<br/>crates.io")]
+  EA["tools/echo-app<br/>CI call app · 200"]
+  CE --> RV
+  CE --> CAL
+  CE --> STR
+  CE --> MED
+  CE -.-> COM
+  CAL -.-> COM
+  STR -.-> COM
+</pre><figcaption>Arrows are Cargo dependencies. Line counts are non-test source lines in <code>src/</code>; tests add about 3,800 more.</figcaption></div>
+  <div class="tbl"><table>
+    <tr><th>Unit</th><th>What it owns</th><th>Modules</th><th>src / tests lines</th></tr>
+    <tr><td><code>call-engine</code> (service)</td><td>rvoip setup (bind vs advertised address, ports, session timers, RTP timeout), the accept loop, per-call wiring, shutdown and drain (503 while draining), health and metrics</td><td><code>voip</code> <code>engine</code> <code>bridge</code> <code>media_io</code> <code>main</code></td><td class="num">1,570 / 2,143</td></tr>
+    <tr><td><code>engine-calls</code></td><td>The call-app socket client (5 s ack, verbs, hooks), number-to-app routes, the per-call state machine, exactly one <code>call:status completed</code></td><td><code>app_socket</code> <code>actions</code> <code>routes</code> <code>service</code></td><td class="num">1,590 / 959</td></tr>
+    <tr><td><code>engine-stream</code></td><td>The <code>listen</code> media-stream client and the bounded playout buffer (2 s, drops oldest)</td><td><code>listen</code> <code>playout</code></td><td class="num">458 / 413</td></tr>
+    <tr><td><code>engine-media</code></td><td>Fixed-ratio 8 kHz ⇄ 16 kHz resampler on rubato</td><td><code>resample</code></td><td class="num">57 / 0</td></tr>
+    <tr><td><code>engine-common</code></td><td>Env config, JSON logging with a quiet default for rvoip, <code>/healthz</code> and Prometheus <code>/metrics</code></td><td><code>config</code> <code>telemetry</code> <code>health</code></td><td class="num">261 / 93</td></tr>
+    <tr><td><code>echo-app</code> (tool)</td><td>A tiny call app plus media-socket echo so CI can run a call without voice-jev</td><td><code>lib</code></td><td class="num">200 / 212</td></tr>
+  </table></div>
+  <details class="more"><summary>Repository layout and tests <small>tree · CI gates</small></summary><div class="in">
+<pre class="code">Cargo.toml  rust-toolchain.toml  deny.toml  .env.example
+services/call-engine                      the one service (rvoip-sip inside)
+crates/engine-{calls,stream,media,common}
+tools/echo-app                            CI-only call app + /echo media socket
+deploy/compose/                           Dockerfile, docker-compose.yml (host network)
+tests/sipp/                               SIPp scenarios + pcap audio
+tests/e2e/                                echo_call.sh, voicejev_call.sh, run_voicejev_local.sh
+tests/load/                               load_ladder.sh, collect.py, sipp_ssh.sh
+docs/{api,decisions,runbooks,load,demo}/</pre>
+    <p class="small">CI runs <code>cargo fmt --check</code>, <code>clippy -D warnings</code>, <code>cargo test --workspace</code> and <code>cargo deny check</code>. Fourteen SIPp scenarios run with <code>SIPP=1 cargo test -p call-engine --test sipp -- --ignored</code>: options, cancel, basic call over UDP and TCP, DTMF, engine BYE, hold and resume on the real RTP port, session timer, UPDATE refresh, 422 Min-SE, late offer, RTP-timeout hangup, RTP stopping after an UPDATE refresh, and a long peer hold that must not time out.</p>
+  </div></details>
+</section>
+
+<section class="slide" id="libs">
+  <div class="sh"><span class="sn">09</span><span class="eyebrow">Libraries vs our code</span></div>
+  <h2>rvoip does SIP and media; our code is the call-app protocol and the glue</h2>
+  <p class="lede2">The engine is built on rvoip, an open-source Rust SIP and media stack qualified against Asterisk, FreeSWITCH, jambonz, Kamailio and OpenSIPS. Where it lacks something we need, the plan is to contribute it upstream rather than keep our own copy.</p>
+  <div class="grid2">
+    <div class="card"><h4>From libraries (exact pins)</h4>
+      <div class="tbl" style="margin:6px 0 0"><table style="min-width:0">
+        <tr><th>Crate</th><th>Used for</th></tr>
+        <tr><td><code>rvoip-sip 0.5.1</code></td><td>SIP UAS over UDP and TCP, SDP offer/answer, re-INVITE and hold, session timers, RTP and RTCP, symmetric RTP, DTMF, comfort noise, jitter buffer</td></tr>
+        <tr><td><code>tokio</code>, <code>futures-util</code></td><td>Async runtime, one bridge task per call</td></tr>
+        <tr><td><code>tokio-tungstenite 0.30</code></td><td>WebSockets for the app socket and the media socket</td></tr>
+        <tr><td><code>rubato</code></td><td>FFT resampling core for 8 kHz ⇄ 16 kHz</td></tr>
+        <tr><td><code>axum</code></td><td><code>/healthz</code>, <code>/metrics</code>, echo-app</td></tr>
+        <tr><td><code>tracing</code>, <code>serde_json</code>, <code>uuid</code>, <code>thiserror</code></td><td>Logs, JSON, IDs, errors</td></tr>
+      </table></div>
+    </div>
+    <div class="card"><h4>Written in this repo</h4><ul>
+      <li><b>call-app socket client</b>: envelope, 5 s ack deadline, verbs, hooks, redirect, one <code>call:status completed</code> per call.</li>
+      <li><b>listen media-socket client</b> and the <b>bounded playout buffer</b> (2 s, drop oldest, <code>killAudio</code>).</li>
+      <li><b>Bridge</b> between rvoip's 8 kHz frames and the 16 kHz stream, never blocking on a slow app.</li>
+      <li><b>Call lifecycle glue</b>: ask the app before answering, reject codes (404 no route, 480 app down, 503 overload or draining), hangup races, shutdown drain.</li>
+      <li><b>Routes, metrics, logging defaults</b>, echo-app, SIPp suites, e2e, demo and load tooling.</li>
+    </ul></div>
+  </div>
+  <details class="more"><summary>rvoip findings, limits and upstream work <small>docs/CARRIERS.md · ADR 0002</small></summary><div class="in">
+    <ul class="small">
+      <li>rvoip's 0.5.0 release ran 221 gates against pinned Asterisk 20, FreeSWITCH 1.10, jambonz 0.9.15, Kamailio, OpenSIPS and SIPp, plus a 2,000 calls-per-second full-media run (65,000 of 65,000 calls). We pin 0.5.1.</li>
+      <li>Its own limits: beta; not a carrier certification; no carrier SBC or PSTN tested; behaviour under packet loss not proven; "IVR media server" use is listed as post-beta. One author wrote about 89% of the commits.</li>
+      <li>FIPS is deferred. rvoip uses <code>ring</code> and RustCrypto for SRTP and DTLS; <code>deny.toml</code> allows <code>ring</code> for now and still bans <code>openssl-sys</code>. The aws-lc-rs backend is an upstream contribution.</li>
+      <li>Upstream PR list (ADR 0002): feature-gate the crypto modules, aws-lc-rs backend, configurable telephone-event payload type (today 101 only, so the SBC must normalise DTMF to 101), per-call SDP hook, pre-bound sockets, make rvoip's RTP watchdog survive re-INVITEs and respect a peer hold (today we switch it off and enforce the timeout in the engine), lossless event delivery, a UAS Session-Expires default, and exposing Call-ID and headers on incoming calls.</li>
+      <li>Allocation: rvoip hands each 20 ms frame over as a fresh <code>Vec&lt;i16&gt;</code>, so the media path is not allocation-free. Pooling is EN6 work.</li>
+    </ul>
+  </div></details>
+</section>
+
+<section class="slide" id="load">
+  <div class="sh"><span class="sn">10</span><span class="eyebrow">Load test · laptop smoke</span></div>
+  <h2>25 concurrent calls on a laptop: 75 of 75 booked, call-engine at 68% of one core</h2>
+  <p class="lede2">The ladder ran 5, 10 and 25 concurrent calls with a deterministic mock decision and mock TTS. SIPp, call-engine, voice-app and the Decision Engine shared one laptop with other desktop load, so these numbers validate the tooling and the pass criteria. They are not a capacity measurement. The EC2 passes have not been run.</p>
+  <div class="statusbar"><span class="pill p-green">5 · PASS</span><span class="pill p-green">10 · PASS</span><span class="pill p-green">25 · PASS</span><span class="pill p-amber">CPU margin 68% vs 70% at 25</span><span class="pill p-amber">EC2 passes · not run</span></div>
+  <div class="tbl"><table>
+    <tr><th>N</th><th>Started</th><th>Booked %</th><th>SIP rejects</th><th>Playout drops</th><th>First prompt p50 / p95</th><th>Speech end to decision p50 / p95</th><th>call-engine CPU p95 / RSS</th><th>voice-app CPU p95</th><th>Result</th></tr>
+    <tr><td class="num">5</td><td class="num">15</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">1 / 6 ms</td><td class="num">14 / 37 ms</td><td class="num">17% / 52 MB</td><td class="num">26%</td><td><span class="pill p-green">PASS</span></td></tr>
+    <tr><td class="num">10</td><td class="num">30</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">0 / 3 ms</td><td class="num">13 / 25 ms</td><td class="num">25% / 59 MB</td><td class="num">31%</td><td><span class="pill p-green">PASS</span></td></tr>
+    <tr><td class="num">25</td><td class="num">75</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">2 / 19 ms</td><td class="num">21 / 59 ms</td><td class="num">68% / 77 MB</td><td class="num">76%</td><td><span class="pill p-green">PASS</span></td></tr>
+  </table></div>
+  <h3>CPU p95 per process, % of one core</h3>
+  <div class="plate">
+    <div class="bars" id="cpu"></div>
+    <div class="axis"><span></span><div><em style="left:0%">0</em><em style="left:25%">25</em><em style="left:50%">50</em><em style="left:70%;color:var(--red)">70 limit</em><em style="left:100%">100</em></div></div>
+    <div class="legend"><span><i style="background:color-mix(in srgb,var(--teal) 40%,var(--sunk))"></i>N = 5</span><span><i style="background:color-mix(in srgb,var(--teal) 70%,var(--sunk))"></i>N = 10</span><span><i style="background:var(--teal)"></i>N = 25</span><span><i style="background:var(--red)"></i>call-engine pass limit (70%)</span></div>
+    <figcaption>pidstat 1 s samples, p95. The 70% limit applies to call-engine, which now does SIP and media in one process. voice-app is one Python process, so it tops out at one core.</figcaption>
+  </div>
+  <div class="grid2">
+    <div class="card"><h4>What the smoke showed</h4><ul>
+      <li>All 75 calls booked, 0 SIP rejects, 0 playout drops, 336 caller frames received per call.</li>
+      <li>The first run failed at 25 calls (76%) because rvoip logs every RTP frame at info level. The engine now defaults rvoip to warn; the rerun above passed.</li>
+      <li>call-engine and voice-app both sit near the limit at 25 calls. CPU per call is higher than the old media node alone (18% at 25), since call-engine also runs the SIP stack.</li>
+    </ul></div>
+    <div class="card no"><h4>Still to do before capacity numbers</h4><ul>
+      <li>Profile call-engine at 25+ calls and widen the 68% margin, or re-measure on the EC2 rig (required before Pass 1).</li>
+      <li>EC2 Pass 1 (mock) and Pass 2 (real vendors), as in <code>docs/load/first-load-test.md</code>.</li>
+      <li>voice-app is the other bottleneck: move its per-frame loop to Rust or run more than one process.</li>
+    </ul></div>
+  </div>
+  <details class="more"><summary>Earlier runs for comparison <small>first call-engine run · previous four-service stack</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Run</th><th>N = 5</th><th>N = 10</th><th>N = 25</th></tr>
+      <tr><td>call-engine, rvoip logging at info (superseded)</td><td>PASS · 9%</td><td>PASS · 17%</td><td><b>FAIL · 76%</b></td></tr>
+      <tr><td>Previous four-service stack, media node CPU p95</td><td>PASS · 6%</td><td>PASS · 18%</td><td>PASS · 18%</td></tr>
+    </table></div>
+    <p class="small">Pass criteria per step: at least 99% booked, 0 SIP rejects, no playout drops, at least 100 caller audio frames received per call (replaces the old RTP-timeout count), speech end to decision p95 under 800 ms (mock) or 1.5 s (real vendors), call-engine CPU p95 under 70% of one core. Missing data fails the step.</p>
+  </div></details>
+</section>
+
+<section class="slide" id="proves">
+  <div class="sh"><span class="sn">11</span><span class="eyebrow">Scope</span></div>
+  <h2>What this proves, and what it does not</h2>
+  <div class="grid2">
+    <div class="card ok"><h4>Proven by this run and the test suites</h4><ul>
+      <li>SIP and RTP both ways through call-engine on rvoip, with the real call-app protocol (jambonz-compatible) to the real voice-app.</li>
+      <li>A real Gemini decision in about 0.9–1.2 s, and vendor TTS audio reaching the caller as RTP (<code>bot.wav</code> is decoded from the capture).</li>
+      <li>Barge-in: <code>killAudio</code> cut the bot's prompt when the caller spoke over it (call 1).</li>
+      <li>SIPp suites: hold and resume keep the call's real RTP port, session timers and UPDATE refresh, 422 Min-SE, late offer, SIP over TCP, and a BYE when RTP stops, also after a session refresh, while a call the peer holds for longer than the timeout survives (engine watchdog).</li>
+      <li>Overload and failure paths: 503 when draining or at the setup cap, 480 when the app is down or silent, exactly one <code>call:status completed</code> per call.</li>
+    </ul></div>
+    <div class="card no"><h4>Not proven yet</h4><ul>
+      <li>A live person on a phone. The caller is SIPp playing a recorded clip after a fixed 3 s pause.</li>
+      <li>A real SBC, OpenSIPS dispatcher, PSTN or trunk; any non-loopback network, NAT or packet loss.</li>
+      <li>Capacity: the load smoke ran on a laptop and the margin is thin; EC2 passes are not run.</li>
+      <li>FIPS, TLS and SRTP (deferred; FIPS needs upstream rvoip work).</li>
+      <li>RTP-only liveness: a peer that goes silent without holding, sending only RTCP or offering <code>recvonly</code>, is hung up after 30 s. Held calls are never timed out.</li>
+      <li>The audio was checked by duration, RMS and spectrogram, not by ear.</li>
+      <li>The rest of the Calls API. It has two faces in the design: REST resources, and app actions over signed webhooks. The REST face is built for calls, hangup and media forks only (see <a href="#apis">APIs</a>). Not built yet: outbound calls, participants, recording, app actions over signed HTTP webhooks, the Twilio Media Streams format, and the verbs <code>play</code>/<code>say</code>, <code>gather</code>, <code>dial</code>, <code>sip:refer</code> and <code>config</code>.</li>
+    </ul></div>
+  </div>
+  <details class="more"><summary>The Calls API: target vs this build <small>design reference</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Target item</th><th>This build</th></tr>
+      <tr><td>Call-app protocol (WebSocket, jambonz-compatible): <code>session:new</code>, <code>verb:hook</code>, <code>call:status</code>, ack within 5 s</td><td><span class="pill p-green">built</span> jambonz-exact on the wire</td></tr>
+      <tr><td>Verbs</td><td><span class="pill p-green">answer · listen · hangup · pause · redirect</span> <span class="pill p-amber">play/say · gather · dial · sip:refer · config not yet</span></td></tr>
+      <tr><td>Media stream, jambonz-compatible format (binary L16, killAudio, DTMF)</td><td><span class="pill p-green">built</span></td></tr>
+      <tr><td>Media stream, Twilio Media Streams JSON format</td><td><span class="pill p-amber">not yet</span></td></tr>
+      <tr><td>App actions over HMAC-signed HTTP webhooks</td><td><span class="pill p-amber">not yet</span> (WebSocket mode only)</td></tr>
+      <tr><td>REST: list and get calls, hang up (<code>DELETE /v1/calls/{callId}</code>), list, start and stop media forks</td><td><span class="pill p-green">built</span> bearer token, OpenAPI 3.1, Swagger UI</td></tr>
+      <tr><td>REST: outbound calls, participants, streams, recording, <code>/v1/Accounts/{sid}/Calls</code> alias</td><td><span class="pill p-amber">not yet</span></td></tr>
+    </table></div>
+    <p class="small">Handover to a second handler is a SIP re-INVITE on an anchored call. A SIPREC recorder is not built.</p>
+  </div></details>
+</section>
+
+<section class="slide" id="apis">
+  <div class="sh"><span class="sn">12</span><span class="eyebrow">APIs</span></div>
+  <h2>A REST API for calls and media forks, and machine-readable docs for every interface</h2>
+  <p class="lede2">The engine has three interfaces: a REST API, the call-app protocol to your call app, and the media stream. Each has a document in <code>media-engine: docs/api/</code>, indexed in <code>docs/api/README.md</code>.</p>
+  <div class="grid2">
+    <div class="card ok"><h4>REST API (<code>/v1</code>)</h4><ul>
+      <li>List and get active calls (<code>GET /v1/calls</code>, <code>GET /v1/calls/{callId}</code>); filter anchored calls with <code>?anchorId=</code>.</li>
+      <li>Hang up a call: <code>DELETE /v1/calls/{callId}</code> sends BYE on every leg and closes its forks.</li>
+      <li>List, start and stop media forks: <code>/v1/calls/{callId}/forks</code>. A started fork is a WebSocket push fork; a SIP dial-in fork shows in the list and can be stopped.</li>
+      <li>WebSocket forks connect only to hosts in <code>FORK_URL_ALLOWLIST</code>; an empty list refuses all of them.</li>
+      <li>Bearer token <code>CALLS_API_TOKEN</code>; listens on <code>CALLS_API_BIND</code>, default <code>127.0.0.1:9080</code>.</li>
+    </ul></div>
+    <div class="card"><h4>Where to read the docs</h4><ul>
+      <li>Swagger UI: <code>http://&lt;host&gt;:9001/docs</code> on the health port. The same document is at <code>/openapi.json</code>.</li>
+      <li>OpenAPI 3.1: <code>docs/api/openapi.json</code></li>
+      <li>AsyncAPI 3.0, call-app protocol: <code>docs/api/call-app-protocol.asyncapi.yaml</code></li>
+      <li>AsyncAPI 3.0, media stream and WebSocket forks: <code>docs/api/media-stream.asyncapi.yaml</code></li>
+      <li>SIP header reference (anchoring, SIP dial-in forks, handovers): <code>docs/api/sip-headers.md</code></li>
+    </ul></div>
+  </div>
+  <div class="tbl"><table>
+    <tr><th>Capability</th><th>Status</th><th>Interface</th></tr>
+    <tr><td>Call app drives the call (answer, listen, hangup, pause, redirect)</td><td><span class="pill p-green">built</span></td><td>Call-app protocol</td></tr>
+    <tr><td>Two-way audio to a WebSocket (L16, <code>killAudio</code>, DTMF)</td><td><span class="pill p-green">built</span></td><td>Media stream</td></tr>
+    <tr><td>Media anchoring and re-INVITE handover</td><td><span class="pill p-green">built</span></td><td>SIP headers</td></tr>
+    <tr><td>Media fork over SIP dial-in with a short-lived token</td><td><span class="pill p-green">built</span></td><td>SIP headers</td></tr>
+    <tr><td>Media fork over WebSocket, started by REST</td><td><span class="pill p-green">built</span></td><td>REST API, media stream</td></tr>
+    <tr><td>Hang up a call by REST</td><td><span class="pill p-green">built</span></td><td>REST API</td></tr>
+  </table></div>
+  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. Paths are relative to the root of <a href="https://github.com/alerios/media-engine">github.com/alerios/media-engine</a>.</p>
+</section>
+
+<section class="slide" id="repro">
+  <div class="sh"><span class="sn">13</span><span class="eyebrow">Reproduce</span></div>
+  <h2>The same calls run from the public repositories</h2>
+  <p class="lede2">One script starts the Decision Engine and voice-app from a <a href="https://github.com/alerios/voice-jev">voice-jev</a> checkout next to <a href="https://github.com/alerios/media-engine">media-engine</a>, brings up call-engine with docker compose, plays the recorded caller clips with SIPp and tears everything down on exit. Vendor credentials stay in voice-jev's gitignored <code>.env</code> and are never printed. Without credentials it runs on the mock decision profile and mock TTS.</p>
+  <pre class="code">git clone https://github.com/alerios/media-engine
+git clone https://github.com/alerios/voice-jev
+cd media-engine
+export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH
+
+# Real-vendor calls through voice-jev (keys in ../voice-jev/.env)
+CLIPS="yes-book-it different-day angry-wants-human" \
+DECISION_PROFILE=gemini-default TTS_PROVIDER=cloudflare \
+  bash tests/e2e/run_voicejev_local.sh
+
+# The CI echo call, no voice-jev needed
+bash tests/e2e/echo_call.sh
+
+# SIPp suites against call-engine
+SIPP=1 cargo test -p call-engine --test sipp -- --ignored</pre>
+  <p class="small">If UDP 5060 is taken on your machine, add <code>E2E_SIP_PORT=15060</code>. See <code>AGENTS.md</code> in media-engine for the toolchain and the SIPp image.</p>
+  <details class="more"><summary>What was captured per call <small>this page carries the videos and stereo audio</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Capture</th><th>Contents</th></tr>
+      <tr><td>Packet capture</td><td>tcpdump on loopback: SIP, RTP, TCP 8100. Media-socket token overwritten</td></tr>
+      <tr><td>SIP messages and ladder</td><td>Every SIP message decoded from the pcap, and a Mermaid ladder generated from them</td></tr>
+      <tr><td>Caller, bot and stereo audio</td><td>PCMU decoded by SSRC, 8 kHz, aligned to the INVITE</td></tr>
+      <tr><td>Socket frames</td><td>App-socket and media-socket text frames; binary frames counted</td></tr>
+      <tr><td>Timeline and call log</td><td>Event timeline and metrics; voice-app's per-call log</td></tr>
+      <tr><td>Logs and metrics</td><td>call-engine, voice-app and Decision Engine logs (scrubbed) and /metrics before and after</td></tr>
+    </table></div>
+    <p class="small">The raw captures and logs are not published; the excerpts on the call slides come from them.</p>
+  </div></details>
+  <div class="foot">media-engine demo · recorded 2026-11-30T22:12:01Z · rvoip-sip 0.5.1 · scripted SIPp caller on loopback, real Gemini decision, real Cloudflare TTS · <a href="https://github.com/alerios/media-engine">media-engine</a> and <a href="https://github.com/alerios/voice-jev">voice-jev</a> are Apache-2.0.</div>
+</section>
+</main>
+</div>
+<div class="deck-nav" role="navigation" aria-label="Slide controls"><button id="prev" aria-label="Previous slide">‹</button><span id="cnt">1 / 12</span><button id="next" aria-label="Next slide">›</button><button id="all">Expand all</button></div>
+<script>
+(()=>{
+const cpu=[["call-engine",[17,25,68]],["voice-app",[26,31,76]],["Decision Engine",[1,1,2]]];
+const shades=["color-mix(in srgb,var(--teal) 40%,var(--sunk))","color-mix(in srgb,var(--teal) 70%,var(--sunk))","var(--teal)"],ns=[5,10,25];
+document.getElementById('cpu').innerHTML=cpu.map(([n,v])=>`<div class="brow"><b>${n}</b><div class="bset">${n==='call-engine'?'<span class="th" style="left:calc((100% - 72px) * .7)"></span>':''}${v.map((x,i)=>`<div class="bar" style="--c:${shades[i]}"><span class="tr"><i style="width:${Math.max(x,.6)}%"></i></span><span>N=${ns[i]} · ${x}%</span></div>`).join('')}</div></div>`).join('');
+const slides=[...document.querySelectorAll('section.slide')],links=[...document.querySelectorAll('.rail a')],cnt=document.getElementById('cnt');let cur=0;
+const go=i=>{i=Math.max(0,Math.min(slides.length-1,i));slides[i].scrollIntoView({block:'start'});};
+const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){cur=slides.indexOf(e.target);cnt.textContent=(cur+1)+' / '+slides.length;links.forEach((a,j)=>a.classList.toggle('on',j===cur));}});},{rootMargin:'-40% 0px -55% 0px'});
+slides.forEach(s=>io.observe(s));
+document.getElementById('prev').onclick=()=>go(cur-1);document.getElementById('next').onclick=()=>go(cur+1);
+const all=document.getElementById('all');all.onclick=()=>{const ds=[...document.querySelectorAll('details.more')];const open=!ds.every(d=>d.open);ds.forEach(d=>d.open=open);all.textContent=open?'Collapse all':'Expand all';};
+document.addEventListener('keydown',e=>{if(e.altKey||e.ctrlKey||e.metaKey)return;const t=document.activeElement&&document.activeElement.tagName;if(/INPUT|TEXTAREA|SELECT|VIDEO|AUDIO/.test(t||''))return;
+if(['ArrowRight','PageDown','j'].includes(e.key)){e.preventDefault();go(cur+1);}else if(['ArrowLeft','PageUp','k'].includes(e.key)){e.preventDefault();go(cur-1);}});
+})();
+</script>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
+const t = document.documentElement.dataset.theme;
+const dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "neutral", securityLevel: "strict" });
+await mermaid.run({ querySelector: "pre.mermaid" });
+</script>
+</body>
+</html>
