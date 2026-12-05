@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>media-engine: real AI calls</title>
-<meta name="description" content="Three recorded calls through media-engine and voice-jev with a real Gemini decision and Cloudflare TTS.">
+<title>media-engine: voice AI on the phone</title>
+<meta name="description" content="media-engine, an open-source Rust media server that puts voice-AI apps on the phone network, demoed with an AI booking assistant.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
 html,body{margin:0}
@@ -174,6 +174,18 @@ audio{width:100%;margin:6px 0 10px}
 .deck-nav button:hover,.deck-nav button:focus-visible{background:var(--teal-soft);outline:2px solid var(--teal)}
 .deck-nav button#all{background:var(--teal);color:var(--on-accent)}
 .deck-nav span{font:500 12px/1 var(--f-mono);color:var(--muted);min-width:54px;text-align:center}
+#cover .cv-pts{grid-template-columns:repeat(4,1fr)}
+@media (max-width:1100px){#cover .cv-pts{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:520px){#cover .cv-pts{grid-template-columns:1fr}}
+#cover .cv-pts li b{font-size:17px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+@media (max-width:1000px){.grid3{grid-template-columns:1fr}}
+.cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.cta a{font:600 14px/1 var(--f-body);text-decoration:none;padding:11px 16px;border-radius:6px;border:1px solid var(--cover-line);color:var(--cover-ink)}
+.cta a.pri{background:var(--cover-glow);border-color:var(--cover-glow)}
+.feat{list-style:none;padding:0;margin:14px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px 22px}
+.feat li{padding-left:16px;position:relative;font-size:14.5px}
+.feat li::before{content:"";position:absolute;left:0;top:.55em;width:7px;height:7px;border-radius:2px;background:var(--teal)}
 </style>
 </head>
 <body>
@@ -181,37 +193,65 @@ audio{width:100%;margin:6px 0 10px}
 <div class="shell">
 <nav class="rail" aria-label="Slides">
   <b>Slides</b>
-  <a href="#cover"><span class="k">01</span><span>Summary</span></a>
-  <a href="#path"><span class="k">02</span><span>What ran</span></a>
-  <a href="#results"><span class="k">03</span><span>Results</span></a>
-  <a href="#call-1"><span class="k">04</span><span>Call 1 · yes-book-it</span></a><a href="#call-2"><span class="k">05</span><span>Call 2 · angry-wants-human</span></a><a href="#call-3"><span class="k">06</span><span>Call 3 · different-day</span></a>
-  <a href="#sequence"><span class="k">07</span><span>API sequence</span></a>
-  <a href="#code"><span class="k">08</span><span>Code structure</span></a>
-  <a href="#libs"><span class="k">09</span><span>Libraries vs our code</span></a>
-  <a href="#load"><span class="k">10</span><span>Load test</span></a>
-  <a href="#proves"><span class="k">11</span><span>What it proves</span></a>
-  <a href="#apis"><span class="k">12</span><span>APIs</span></a>
-  <a href="#repro"><span class="k">13</span><span>Reproduce</span></a>
+  <a href="#cover"><span class="k">01</span><span>Overview</span></a>
+  <a href="#build"><span class="k">02</span><span>What you can build</span></a>
+  <a href="#path"><span class="k">03</span><span>How it fits</span></a>
+  <a href="#results"><span class="k">04</span><span>The demo</span></a>
+  <a href="#call-1"><span class="k">05</span><span>Call 1 · yes-book-it</span></a>
+  <a href="#call-2"><span class="k">06</span><span>Call 2 · angry-wants-human</span></a>
+  <a href="#call-3"><span class="k">07</span><span>Call 3 · different-day</span></a>
+  <a href="#sequence"><span class="k">08</span><span>Under the hood</span></a>
+  <a href="#load"><span class="k">09</span><span>Performance</span></a>
+  <a href="#apis"><span class="k">10</span><span>Integrate</span></a>
+  <a href="#proves"><span class="k">11</span><span>Status and roadmap</span></a>
+  <a href="#code"><span class="k">12</span><span>Code structure</span></a>
+  <a href="#libs"><span class="k">13</span><span>Built on open source</span></a>
+  <a href="#repro"><span class="k">14</span><span>Try it</span></a>
 </nav>
 <main>
 
 <section class="slide" id="cover">
-  <div class="sh"><span class="sn">01</span><span class="eyebrow">Demo · 2026-11-30T22:12:01Z</span></div>
-  <h1>Three phone calls through the rvoip-based call engine into voice-jev, with real vendors</h1>
-  <p class="lede2">One Rust service, <code>call-engine</code>, built on the open-source rvoip SIP and media stack, answers the call, runs RTP, speaks the call-app protocol (jambonz-compatible) to voice-app and streams 16 kHz audio both ways. voice-app gets a real Gemini decision and speaks back with Cloudflare TTS, then the engine sends BYE. Every number, frame and log line here comes from the packet capture and service logs of one run.</p>
+  <div class="sh"><span class="sn">01</span><span class="eyebrow">media-engine · open source · Apache-2.0</span></div>
+  <h1>Put your voice AI on the phone network</h1>
+  <p class="lede2">media-engine is an open-source media server written in Rust. It answers SIP calls and streams each caller's audio, both ways, to your voice-AI app over WebSockets, using the jambonz call-app protocol. Your app decides what happens next; the engine handles SIP, RTP, codecs and resampling. It can also sit in the media path of a call and send a read-only copy of the audio to recorders and real-time analytics.</p>
   <ul class="cv-pts">
-    <li><b>3 / 3</b>calls ended with the expected outcome (booked, transfer, transfer)</li>
-    <li><b>901–1180 ms</b>caller speech end to Gemini decision</li>
-    <li><b>3–5 ms</b>INVITE to 200 OK; first bot audio 116–755 ms after it</li>
-    <li><b>75 / 75</b>calls booked in the 25-concurrent laptop load smoke</li>
+    <li><b>SIP in, WebSocket out</b>Calls arrive from your SBC or SIP router; your app gets 16 kHz audio and call events</li>
+    <li><b>Media forks</b>Stream a live call's audio to a recorder or analytics, by SIP or WebSocket, started by REST</li>
+    <li><b>Small footprint</b>One process; 52–77 MB of memory at 5–25 calls on a laptop</li>
+    <li><b>Built on rvoip</b>An open-source Rust SIP and media stack does the telephony</li>
   </ul>
-  <div class="meta"><span>engine <b>pre-release build</b></span><span>rvoip-sip <b>0.5.1</b></span><span>voice-jev <b>pre-release build</b></span><span>decision <b>gemini-default</b></span><span>TTS <b>Cloudflare @cf/deepgram/aura-1</b></span><span>caller <b>SIPp + recorded clips</b></span></div>
+  <div class="cta"><a class="pri" href="#results">Watch the demo calls</a><a href="https://github.com/alerios/media-engine">media-engine on GitHub</a><a href="https://github.com/alerios/voice-jev">voice-jev on GitHub</a></div>
+  <div class="meta"><span>demo app <b>voice-jev booking assistant</b></span><span>decision <b>Gemini, audio in</b></span><span>voice <b>Cloudflare TTS</b></span><span>result <b>3 / 3 calls right</b></span></div>
+</section>
+
+<section class="slide" id="build">
+  <div class="sh"><span class="sn">02</span><span class="eyebrow">What you can build</span></div>
+  <h2>Voice bots, live call analytics and handovers between handlers</h2>
+  <p class="lede2">The engine is the piece between the telephone network and your software. Point a number at a WebSocket app and it becomes a phone service.</p>
+  <div class="grid3">
+    <div class="card ok"><h4>AI voice agents</h4><p>Answer inbound calls with a bot: book, confirm, route or qualify. The app hears the caller as 16 kHz audio, speaks back, can be interrupted (barge-in) and hands off with a transfer outcome. This demo is one: the voice-jev booking assistant.</p></div>
+    <div class="card ok"><h4>Real-time analytics and recording</h4><p>Fork a live call's audio, read-only, to a transcription, agent-assist, quality or compliance service. Caller and handler can come as two labelled streams or one mixed stream, over SIP or a WebSocket.</p></div>
+    <div class="card ok"><h4>Handover without moving the caller</h4><p>Anchor a call so the engine stays in the media path. A bot can then hand the call to a person or another system with a SIP re-INVITE, while the caller's leg and the forks keep running.</p></div>
+  </div>
+  <h3 style="margin-top:26px">Features</h3>
+  <ul class="feat">
+    <li>Call-app protocol (jambonz-compatible): answer, listen, hangup, pause, redirect</li>
+    <li>Two-way audio stream: L16 16 kHz, barge-in with <code>killAudio</code>, DTMF events</li>
+    <li>PCMU and PCMA, 8 kHz ⇄ 16 kHz resampling, 2 s playout buffer</li>
+    <li>SIP over UDP and TCP, hold and resume, session timers, late offer</li>
+    <li>Number-to-app routing, with fail-closed checks on startup</li>
+    <li>Media anchoring, SIP and WebSocket media forks, signed fork tokens</li>
+    <li>REST API for calls, hangup and forks, with OpenAPI and Swagger UI</li>
+    <li>Prometheus metrics, health check, graceful drain on shutdown</li>
+    <li>Silent-call watchdog that never hangs up a held call</li>
+    <li>Runs behind your SBC, OpenSIPS or Kamailio, which keep routing, security and NAT</li>
+  </ul>
 </section>
 
 <section class="slide" id="path">
-  <div class="sh"><span class="sn">02</span><span class="eyebrow">What ran</span></div>
-  <h2>One call-engine service on rvoip; heavy SIP stays in front of it</h2>
-  <p class="lede2">rvoip owns SIP and RTP for each call: answer, re-INVITE and hold, session timers, TCP, RTCP, DTMF. Our code keeps the call-app protocol, the bridge to the 16 kHz media socket, routing and metrics. Routing, security, NAT and spreading calls across instances are the job of an SBC or a SIP router (OpenSIPS, Kamailio) in front. In this run SIPp stands in for the caller and the SBC.</p>
+  <div class="sh"><span class="sn">03</span><span class="eyebrow">How it fits</span></div>
+  <h2>Drop it behind your SBC; your app only sees a WebSocket</h2>
+  <p class="lede2">rvoip owns SIP and RTP for each call: answer, re-INVITE and hold, session timers, TCP, RTCP, DTMF. Our code keeps the call-app protocol, the bridge to the 16 kHz media socket, routing and metrics. Routing, security, NAT and spreading calls across instances are the job of an SBC or a SIP router (OpenSIPS, Kamailio) in front. In the demo below SIPp stands in for the caller and the SBC.</p>
   <div class="plate"><pre class="mermaid">
 flowchart LR
   C["Caller / SBC<br/>(SIPp in this run)"]
@@ -261,8 +301,9 @@ flowchart LR
 </section>
 
 <section class="slide" id="results">
-  <div class="sh"><span class="sn">03</span><span class="eyebrow">Results</span></div>
-  <h2>All three calls took the expected path</h2>
+  <div class="sh"><span class="sn">04</span><span class="eyebrow">The demo</span></div>
+  <h2>An AI booking assistant on the phone: three callers, three right outcomes</h2>
+  <p class="lede2">Each caller hears <q>So Friday at 2pm. Shall I book it?</q> and answers in their own words (recorded clips, played by a SIPp caller). voice-jev sends the caller's audio to Gemini as a closed question, with no speech-to-text, and acts on the answer: book it, or transfer to a person. Each call below has its video, stereo audio, the decision with its probabilities, and the SIP ladder.</p>
   <p class="lede2">One call per caller clip, run one after another against the same stack. Click a call name for its video, SIP trace, socket frames and logs.</p>
   <div class="tbl"><table>
     <tr><th>Call</th><th>Outcome</th><th>Decision (confirm)</th><th>wants_human</th><th>Speech end to decision</th><th>200 OK to bot audio</th><th>Duration</th><th>RTP in / out</th></tr>
@@ -284,9 +325,8 @@ flowchart LR
   </div></details>
 </section>
 
-
 <section class="slide" id="call-1">
-  <div class="sh"><span class="sn">04</span><span class="eyebrow">Call 1 of 3 · <code>yes-book-it</code></span></div>
+  <div class="sh"><span class="sn">05</span><span class="eyebrow">Call 1 of 3 · <code>yes-book-it</code></span></div>
   <h2>Caller agrees: outcome <span class="pill p-green big">booked</span> <span class="pill p-bot">barge-in: killAudio sent</span></h2>
   <p class="lede2">Bot asks <q>So Friday at 2pm. Shall I book it?</q> The caller's recorded clip is played back by SIPp. Gemini decides <b>yes</b> with p=0.906, wants_human 0.048.</p>
   <div class="callgrid">
@@ -676,8 +716,9 @@ reason=booked expected=booked
 VOICEJEV PASS (yes-book-it)
 </pre></div></details>
 </section>
+
 <section class="slide" id="call-2">
-  <div class="sh"><span class="sn">05</span><span class="eyebrow">Call 2 of 3 · <code>angry-wants-human</code></span></div>
+  <div class="sh"><span class="sn">06</span><span class="eyebrow">Call 2 of 3 · <code>angry-wants-human</code></span></div>
   <h2>Caller wants a person: outcome <span class="pill p-amber big">transfer</span> </h2>
   <p class="lede2">Bot asks <q>So Friday at 2pm. Shall I book it?</q> The caller's recorded clip is played back by SIPp. Gemini decides <b>no</b> with p=0.558, wants_human 0.914.</p>
   <div class="callgrid">
@@ -1056,8 +1097,9 @@ reason=transfer expected=transfer
 VOICEJEV PASS (angry-wants-human)
 </pre></div></details>
 </section>
+
 <section class="slide" id="call-3">
-  <div class="sh"><span class="sn">06</span><span class="eyebrow">Call 3 of 3 · <code>different-day</code></span></div>
+  <div class="sh"><span class="sn">07</span><span class="eyebrow">Call 3 of 3 · <code>different-day</code></span></div>
   <h2>Caller wants another day: outcome <span class="pill p-amber big">transfer</span> </h2>
   <p class="lede2">Bot asks <q>So Friday at 2pm. Shall I book it?</q> The caller's recorded clip is played back by SIPp. Gemini decides <b>change</b> with p=0.851, wants_human 0.041.</p>
   <div class="callgrid">
@@ -1438,8 +1480,8 @@ VOICEJEV PASS (different-day)
 </section>
 
 <section class="slide" id="sequence">
-  <div class="sh"><span class="sn">07</span><span class="eyebrow">API sequence · call 1</span></div>
-  <h2>Every hop of the yes-book-it call, with real offsets from the INVITE</h2>
+  <div class="sh"><span class="sn">08</span><span class="eyebrow">Under the hood · call 1</span></div>
+  <h2>Every hop of the yes-book-it call, timed from the first SIP message</h2>
   <p class="lede2">SIP, WebSocket and RTP times come from the packet capture. Steps inside call-engine (rvoip handing over the call, the bridge) are in one process now, so their times come from its log. There is no gRPC left to capture.</p>
   <div class="plate"><pre class="mermaid">
 sequenceDiagram
@@ -1492,8 +1534,116 @@ sequenceDiagram
   </div></details>
 </section>
 
+<section class="slide" id="load">
+  <div class="sh"><span class="sn">09</span><span class="eyebrow">Performance · laptop smoke test</span></div>
+  <h2>25 concurrent calls on a laptop: 75 of 75 booked, call-engine at 68% of one core</h2>
+  <p class="lede2">The ladder ran 5, 10 and 25 concurrent calls with a deterministic mock decision and mock TTS. SIPp, call-engine, voice-app and the Decision Engine shared one laptop with other desktop load, so these numbers validate the tooling and the pass criteria. They are not a capacity measurement. The EC2 passes have not been run.</p>
+  <div class="statusbar"><span class="pill p-green">5 · PASS</span><span class="pill p-green">10 · PASS</span><span class="pill p-green">25 · PASS</span><span class="pill p-amber">CPU margin 68% vs 70% at 25</span><span class="pill p-amber">EC2 passes · not run</span></div>
+  <div class="tbl"><table>
+    <tr><th>N</th><th>Started</th><th>Booked %</th><th>SIP rejects</th><th>Playout drops</th><th>First prompt p50 / p95</th><th>Speech end to decision p50 / p95</th><th>call-engine CPU p95 / RSS</th><th>voice-app CPU p95</th><th>Result</th></tr>
+    <tr><td class="num">5</td><td class="num">15</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">1 / 6 ms</td><td class="num">14 / 37 ms</td><td class="num">17% / 52 MB</td><td class="num">26%</td><td><span class="pill p-green">PASS</span></td></tr>
+    <tr><td class="num">10</td><td class="num">30</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">0 / 3 ms</td><td class="num">13 / 25 ms</td><td class="num">25% / 59 MB</td><td class="num">31%</td><td><span class="pill p-green">PASS</span></td></tr>
+    <tr><td class="num">25</td><td class="num">75</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">2 / 19 ms</td><td class="num">21 / 59 ms</td><td class="num">68% / 77 MB</td><td class="num">76%</td><td><span class="pill p-green">PASS</span></td></tr>
+  </table></div>
+  <h3>CPU p95 per process, % of one core</h3>
+  <div class="plate">
+    <div class="bars" id="cpu"></div>
+    <div class="axis"><span></span><div><em style="left:0%">0</em><em style="left:25%">25</em><em style="left:50%">50</em><em style="left:70%;color:var(--red)">70 limit</em><em style="left:100%">100</em></div></div>
+    <div class="legend"><span><i style="background:color-mix(in srgb,var(--teal) 40%,var(--sunk))"></i>N = 5</span><span><i style="background:color-mix(in srgb,var(--teal) 70%,var(--sunk))"></i>N = 10</span><span><i style="background:var(--teal)"></i>N = 25</span><span><i style="background:var(--red)"></i>call-engine pass limit (70%)</span></div>
+    <figcaption>pidstat 1 s samples, p95. The 70% limit applies to call-engine, which now does SIP and media in one process. voice-app is one Python process, so it tops out at one core.</figcaption>
+  </div>
+  <div class="grid2">
+    <div class="card"><h4>What the smoke showed</h4><ul>
+      <li>All 75 calls booked, 0 SIP rejects, 0 playout drops, 336 caller frames received per call.</li>
+      <li>The first run failed at 25 calls (76%) because rvoip logs every RTP frame at info level. The engine now defaults rvoip to warn; the rerun above passed.</li>
+      <li>call-engine and voice-app both sit near the limit at 25 calls. CPU per call is higher than the old media node alone (18% at 25), since call-engine also runs the SIP stack.</li>
+    </ul></div>
+    <div class="card no"><h4>Still to do before capacity numbers</h4><ul>
+      <li>Profile call-engine at 25+ calls and widen the 68% margin, or re-measure on the EC2 rig (required before Pass 1).</li>
+      <li>EC2 Pass 1 (mock) and Pass 2 (real vendors), as in <code>docs/load/first-load-test.md</code>.</li>
+      <li>voice-app is the other bottleneck: move its per-frame loop to Rust or run more than one process.</li>
+    </ul></div>
+  </div>
+  <details class="more"><summary>Earlier runs for comparison <small>first call-engine run · previous four-service stack</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Run</th><th>N = 5</th><th>N = 10</th><th>N = 25</th></tr>
+      <tr><td>call-engine, rvoip logging at info (superseded)</td><td>PASS · 9%</td><td>PASS · 17%</td><td><b>FAIL · 76%</b></td></tr>
+      <tr><td>Previous four-service stack, media node CPU p95</td><td>PASS · 6%</td><td>PASS · 18%</td><td>PASS · 18%</td></tr>
+    </table></div>
+    <p class="small">Pass criteria per step: at least 99% booked, 0 SIP rejects, no playout drops, at least 100 caller audio frames received per call (replaces the old RTP-timeout count), speech end to decision p95 under 800 ms (mock) or 1.5 s (real vendors), call-engine CPU p95 under 70% of one core. Missing data fails the step.</p>
+  </div></details>
+</section>
+
+<section class="slide" id="apis">
+  <div class="sh"><span class="sn">10</span><span class="eyebrow">Integrate</span></div>
+  <h2>A REST API for calls and media forks, and machine-readable docs for every interface</h2>
+  <p class="lede2">The engine has three interfaces: a REST API, the call-app protocol to your call app, and the media stream. Each has a document in <code>media-engine: docs/api/</code>, indexed in <code>docs/api/README.md</code>.</p>
+  <div class="grid2">
+    <div class="card ok"><h4>REST API (<code>/v1</code>)</h4><ul>
+      <li>List and get active calls (<code>GET /v1/calls</code>, <code>GET /v1/calls/{callId}</code>); filter anchored calls with <code>?anchorId=</code>.</li>
+      <li>Hang up a call: <code>DELETE /v1/calls/{callId}</code> sends BYE on every leg and closes its forks.</li>
+      <li>List, start and stop media forks: <code>/v1/calls/{callId}/forks</code>. A started fork is a WebSocket push fork; a SIP dial-in fork shows in the list and can be stopped.</li>
+      <li>WebSocket forks connect only to hosts in <code>FORK_URL_ALLOWLIST</code>; an empty list refuses all of them.</li>
+      <li>Bearer token <code>CALLS_API_TOKEN</code>; listens on <code>CALLS_API_BIND</code>, default <code>127.0.0.1:9080</code>.</li>
+    </ul></div>
+    <div class="card"><h4>Where to read the docs</h4><ul>
+      <li>Swagger UI: <code>http://&lt;host&gt;:9001/docs</code> on the health port. The same document is at <code>/openapi.json</code>.</li>
+      <li>OpenAPI 3.1: <code>docs/api/openapi.json</code></li>
+      <li>AsyncAPI 3.0, call-app protocol: <code>docs/api/call-app-protocol.asyncapi.yaml</code></li>
+      <li>AsyncAPI 3.0, media stream and WebSocket forks: <code>docs/api/media-stream.asyncapi.yaml</code></li>
+      <li>SIP header reference (anchoring, SIP dial-in forks, handovers): <code>docs/api/sip-headers.md</code></li>
+    </ul></div>
+  </div>
+  <div class="tbl"><table>
+    <tr><th>Capability</th><th>Status</th><th>Interface</th></tr>
+    <tr><td>Call app drives the call (answer, listen, hangup, pause, redirect)</td><td><span class="pill p-green">built</span></td><td>Call-app protocol</td></tr>
+    <tr><td>Two-way audio to a WebSocket (L16, <code>killAudio</code>, DTMF)</td><td><span class="pill p-green">built</span></td><td>Media stream</td></tr>
+    <tr><td>Media anchoring and re-INVITE handover</td><td><span class="pill p-green">built</span></td><td>SIP headers</td></tr>
+    <tr><td>Media fork over SIP dial-in with a short-lived token</td><td><span class="pill p-green">built</span></td><td>SIP headers</td></tr>
+    <tr><td>Media fork over WebSocket, started by REST</td><td><span class="pill p-green">built</span></td><td>REST API, media stream</td></tr>
+    <tr><td>Hang up a call by REST</td><td><span class="pill p-green">built</span></td><td>REST API</td></tr>
+  </table></div>
+  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. Paths are relative to the root of <a href="https://github.com/alerios/media-engine">github.com/alerios/media-engine</a>.</p>
+</section>
+
+<section class="slide" id="proves">
+  <div class="sh"><span class="sn">11</span><span class="eyebrow">Status and roadmap</span></div>
+  <h2>What is ready today, and what comes next</h2>
+  <div class="grid2">
+    <div class="card ok"><h4>Ready and tested</h4><ul>
+      <li>SIP and RTP both ways through call-engine on rvoip, with the real call-app protocol (jambonz-compatible) to the real voice-app.</li>
+      <li>A real Gemini decision in about 0.9–1.2 s, and vendor TTS audio reaching the caller as RTP (<code>bot.wav</code> is decoded from the capture).</li>
+      <li>Barge-in: <code>killAudio</code> cut the bot's prompt when the caller spoke over it (call 1).</li>
+      <li>SIPp suites: hold and resume keep the call's real RTP port, session timers and UPDATE refresh, 422 Min-SE, late offer, SIP over TCP, and a BYE when RTP stops, also after a session refresh, while a call the peer holds for longer than the timeout survives (engine watchdog).</li>
+      <li>Overload and failure paths: 503 when draining or at the setup cap, 480 when the app is down or silent, exactly one <code>call:status completed</code> per call.</li>
+    </ul></div>
+    <div class="card no"><h4>Not yet, or not tested yet</h4><ul>
+      <li>A live person on a phone. The caller is SIPp playing a recorded clip after a fixed 3 s pause.</li>
+      <li>A real SBC, OpenSIPS dispatcher, PSTN or trunk; any non-loopback network, NAT or packet loss.</li>
+      <li>Capacity: the load smoke ran on a laptop and the margin is thin; EC2 passes are not run.</li>
+      <li>FIPS, TLS and SRTP (deferred; FIPS needs upstream rvoip work).</li>
+      <li>RTP-only liveness: a peer that goes silent without holding, sending only RTCP or offering <code>recvonly</code>, is hung up after 30 s. Held calls are never timed out.</li>
+      <li>The audio was checked by duration, RMS and spectrogram, not by ear.</li>
+      <li>The rest of the Calls API. It has two faces in the design: REST resources, and app actions over signed webhooks. The REST face is built for calls, hangup and media forks only (see <a href="#apis">APIs</a>). Not built yet: outbound calls, participants, recording, app actions over signed HTTP webhooks, the Twilio Media Streams format, and the verbs <code>play</code>/<code>say</code>, <code>gather</code>, <code>dial</code>, <code>sip:refer</code> and <code>config</code>.</li>
+    </ul></div>
+  </div>
+  <details class="more"><summary>The Calls API: target vs this build <small>design reference</small></summary><div class="in">
+    <div class="tbl"><table>
+      <tr><th>Target item</th><th>This build</th></tr>
+      <tr><td>Call-app protocol (WebSocket, jambonz-compatible): <code>session:new</code>, <code>verb:hook</code>, <code>call:status</code>, ack within 5 s</td><td><span class="pill p-green">built</span> jambonz-exact on the wire</td></tr>
+      <tr><td>Verbs</td><td><span class="pill p-green">answer · listen · hangup · pause · redirect</span> <span class="pill p-amber">play/say · gather · dial · sip:refer · config not yet</span></td></tr>
+      <tr><td>Media stream, jambonz-compatible format (binary L16, killAudio, DTMF)</td><td><span class="pill p-green">built</span></td></tr>
+      <tr><td>Media stream, Twilio Media Streams JSON format</td><td><span class="pill p-amber">not yet</span></td></tr>
+      <tr><td>App actions over HMAC-signed HTTP webhooks</td><td><span class="pill p-amber">not yet</span> (WebSocket mode only)</td></tr>
+      <tr><td>REST: list and get calls, hang up (<code>DELETE /v1/calls/{callId}</code>), list, start and stop media forks</td><td><span class="pill p-green">built</span> bearer token, OpenAPI 3.1, Swagger UI</td></tr>
+      <tr><td>REST: outbound calls, participants, streams, recording, <code>/v1/Accounts/{sid}/Calls</code> alias</td><td><span class="pill p-amber">not yet</span></td></tr>
+    </table></div>
+    <p class="small">Handover to a second handler is a SIP re-INVITE on an anchored call. A SIPREC recorder is not built.</p>
+  </div></details>
+</section>
+
 <section class="slide" id="code">
-  <div class="sh"><span class="sn">08</span><span class="eyebrow">Code structure</span></div>
+  <div class="sh"><span class="sn">12</span><span class="eyebrow">Code structure</span></div>
   <h2>One service, four small crates, about 4,100 lines of our own Rust</h2>
   <p class="lede2">call-engine wires rvoip to the call-app protocol (jambonz-compatible). The call control sits behind an in-process <code>CallControl</code> trait, so it can be split into its own service later if the Calls REST API needs that. There is no gRPC and no protobuf any more.</p>
   <div class="plate"><pre class="mermaid">
@@ -1541,7 +1691,7 @@ docs/{api,decisions,runbooks,load,demo}/</pre>
 </section>
 
 <section class="slide" id="libs">
-  <div class="sh"><span class="sn">09</span><span class="eyebrow">Libraries vs our code</span></div>
+  <div class="sh"><span class="sn">13</span><span class="eyebrow">Built on open source</span></div>
   <h2>rvoip does SIP and media; our code is the call-app protocol and the glue</h2>
   <p class="lede2">The engine is built on rvoip, an open-source Rust SIP and media stack qualified against Asterisk, FreeSWITCH, jambonz, Kamailio and OpenSIPS. Where it lacks something we need, the plan is to contribute it upstream rather than keep our own copy.</p>
   <div class="grid2">
@@ -1575,117 +1725,9 @@ docs/{api,decisions,runbooks,load,demo}/</pre>
   </div></details>
 </section>
 
-<section class="slide" id="load">
-  <div class="sh"><span class="sn">10</span><span class="eyebrow">Load test · laptop smoke</span></div>
-  <h2>25 concurrent calls on a laptop: 75 of 75 booked, call-engine at 68% of one core</h2>
-  <p class="lede2">The ladder ran 5, 10 and 25 concurrent calls with a deterministic mock decision and mock TTS. SIPp, call-engine, voice-app and the Decision Engine shared one laptop with other desktop load, so these numbers validate the tooling and the pass criteria. They are not a capacity measurement. The EC2 passes have not been run.</p>
-  <div class="statusbar"><span class="pill p-green">5 · PASS</span><span class="pill p-green">10 · PASS</span><span class="pill p-green">25 · PASS</span><span class="pill p-amber">CPU margin 68% vs 70% at 25</span><span class="pill p-amber">EC2 passes · not run</span></div>
-  <div class="tbl"><table>
-    <tr><th>N</th><th>Started</th><th>Booked %</th><th>SIP rejects</th><th>Playout drops</th><th>First prompt p50 / p95</th><th>Speech end to decision p50 / p95</th><th>call-engine CPU p95 / RSS</th><th>voice-app CPU p95</th><th>Result</th></tr>
-    <tr><td class="num">5</td><td class="num">15</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">1 / 6 ms</td><td class="num">14 / 37 ms</td><td class="num">17% / 52 MB</td><td class="num">26%</td><td><span class="pill p-green">PASS</span></td></tr>
-    <tr><td class="num">10</td><td class="num">30</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">0 / 3 ms</td><td class="num">13 / 25 ms</td><td class="num">25% / 59 MB</td><td class="num">31%</td><td><span class="pill p-green">PASS</span></td></tr>
-    <tr><td class="num">25</td><td class="num">75</td><td class="num">100.0</td><td class="num">0</td><td class="num">0</td><td class="num">2 / 19 ms</td><td class="num">21 / 59 ms</td><td class="num">68% / 77 MB</td><td class="num">76%</td><td><span class="pill p-green">PASS</span></td></tr>
-  </table></div>
-  <h3>CPU p95 per process, % of one core</h3>
-  <div class="plate">
-    <div class="bars" id="cpu"></div>
-    <div class="axis"><span></span><div><em style="left:0%">0</em><em style="left:25%">25</em><em style="left:50%">50</em><em style="left:70%;color:var(--red)">70 limit</em><em style="left:100%">100</em></div></div>
-    <div class="legend"><span><i style="background:color-mix(in srgb,var(--teal) 40%,var(--sunk))"></i>N = 5</span><span><i style="background:color-mix(in srgb,var(--teal) 70%,var(--sunk))"></i>N = 10</span><span><i style="background:var(--teal)"></i>N = 25</span><span><i style="background:var(--red)"></i>call-engine pass limit (70%)</span></div>
-    <figcaption>pidstat 1 s samples, p95. The 70% limit applies to call-engine, which now does SIP and media in one process. voice-app is one Python process, so it tops out at one core.</figcaption>
-  </div>
-  <div class="grid2">
-    <div class="card"><h4>What the smoke showed</h4><ul>
-      <li>All 75 calls booked, 0 SIP rejects, 0 playout drops, 336 caller frames received per call.</li>
-      <li>The first run failed at 25 calls (76%) because rvoip logs every RTP frame at info level. The engine now defaults rvoip to warn; the rerun above passed.</li>
-      <li>call-engine and voice-app both sit near the limit at 25 calls. CPU per call is higher than the old media node alone (18% at 25), since call-engine also runs the SIP stack.</li>
-    </ul></div>
-    <div class="card no"><h4>Still to do before capacity numbers</h4><ul>
-      <li>Profile call-engine at 25+ calls and widen the 68% margin, or re-measure on the EC2 rig (required before Pass 1).</li>
-      <li>EC2 Pass 1 (mock) and Pass 2 (real vendors), as in <code>docs/load/first-load-test.md</code>.</li>
-      <li>voice-app is the other bottleneck: move its per-frame loop to Rust or run more than one process.</li>
-    </ul></div>
-  </div>
-  <details class="more"><summary>Earlier runs for comparison <small>first call-engine run · previous four-service stack</small></summary><div class="in">
-    <div class="tbl"><table>
-      <tr><th>Run</th><th>N = 5</th><th>N = 10</th><th>N = 25</th></tr>
-      <tr><td>call-engine, rvoip logging at info (superseded)</td><td>PASS · 9%</td><td>PASS · 17%</td><td><b>FAIL · 76%</b></td></tr>
-      <tr><td>Previous four-service stack, media node CPU p95</td><td>PASS · 6%</td><td>PASS · 18%</td><td>PASS · 18%</td></tr>
-    </table></div>
-    <p class="small">Pass criteria per step: at least 99% booked, 0 SIP rejects, no playout drops, at least 100 caller audio frames received per call (replaces the old RTP-timeout count), speech end to decision p95 under 800 ms (mock) or 1.5 s (real vendors), call-engine CPU p95 under 70% of one core. Missing data fails the step.</p>
-  </div></details>
-</section>
-
-<section class="slide" id="proves">
-  <div class="sh"><span class="sn">11</span><span class="eyebrow">Scope</span></div>
-  <h2>What this proves, and what it does not</h2>
-  <div class="grid2">
-    <div class="card ok"><h4>Proven by this run and the test suites</h4><ul>
-      <li>SIP and RTP both ways through call-engine on rvoip, with the real call-app protocol (jambonz-compatible) to the real voice-app.</li>
-      <li>A real Gemini decision in about 0.9–1.2 s, and vendor TTS audio reaching the caller as RTP (<code>bot.wav</code> is decoded from the capture).</li>
-      <li>Barge-in: <code>killAudio</code> cut the bot's prompt when the caller spoke over it (call 1).</li>
-      <li>SIPp suites: hold and resume keep the call's real RTP port, session timers and UPDATE refresh, 422 Min-SE, late offer, SIP over TCP, and a BYE when RTP stops, also after a session refresh, while a call the peer holds for longer than the timeout survives (engine watchdog).</li>
-      <li>Overload and failure paths: 503 when draining or at the setup cap, 480 when the app is down or silent, exactly one <code>call:status completed</code> per call.</li>
-    </ul></div>
-    <div class="card no"><h4>Not proven yet</h4><ul>
-      <li>A live person on a phone. The caller is SIPp playing a recorded clip after a fixed 3 s pause.</li>
-      <li>A real SBC, OpenSIPS dispatcher, PSTN or trunk; any non-loopback network, NAT or packet loss.</li>
-      <li>Capacity: the load smoke ran on a laptop and the margin is thin; EC2 passes are not run.</li>
-      <li>FIPS, TLS and SRTP (deferred; FIPS needs upstream rvoip work).</li>
-      <li>RTP-only liveness: a peer that goes silent without holding, sending only RTCP or offering <code>recvonly</code>, is hung up after 30 s. Held calls are never timed out.</li>
-      <li>The audio was checked by duration, RMS and spectrogram, not by ear.</li>
-      <li>The rest of the Calls API. It has two faces in the design: REST resources, and app actions over signed webhooks. The REST face is built for calls, hangup and media forks only (see <a href="#apis">APIs</a>). Not built yet: outbound calls, participants, recording, app actions over signed HTTP webhooks, the Twilio Media Streams format, and the verbs <code>play</code>/<code>say</code>, <code>gather</code>, <code>dial</code>, <code>sip:refer</code> and <code>config</code>.</li>
-    </ul></div>
-  </div>
-  <details class="more"><summary>The Calls API: target vs this build <small>design reference</small></summary><div class="in">
-    <div class="tbl"><table>
-      <tr><th>Target item</th><th>This build</th></tr>
-      <tr><td>Call-app protocol (WebSocket, jambonz-compatible): <code>session:new</code>, <code>verb:hook</code>, <code>call:status</code>, ack within 5 s</td><td><span class="pill p-green">built</span> jambonz-exact on the wire</td></tr>
-      <tr><td>Verbs</td><td><span class="pill p-green">answer · listen · hangup · pause · redirect</span> <span class="pill p-amber">play/say · gather · dial · sip:refer · config not yet</span></td></tr>
-      <tr><td>Media stream, jambonz-compatible format (binary L16, killAudio, DTMF)</td><td><span class="pill p-green">built</span></td></tr>
-      <tr><td>Media stream, Twilio Media Streams JSON format</td><td><span class="pill p-amber">not yet</span></td></tr>
-      <tr><td>App actions over HMAC-signed HTTP webhooks</td><td><span class="pill p-amber">not yet</span> (WebSocket mode only)</td></tr>
-      <tr><td>REST: list and get calls, hang up (<code>DELETE /v1/calls/{callId}</code>), list, start and stop media forks</td><td><span class="pill p-green">built</span> bearer token, OpenAPI 3.1, Swagger UI</td></tr>
-      <tr><td>REST: outbound calls, participants, streams, recording, <code>/v1/Accounts/{sid}/Calls</code> alias</td><td><span class="pill p-amber">not yet</span></td></tr>
-    </table></div>
-    <p class="small">Handover to a second handler is a SIP re-INVITE on an anchored call. A SIPREC recorder is not built.</p>
-  </div></details>
-</section>
-
-<section class="slide" id="apis">
-  <div class="sh"><span class="sn">12</span><span class="eyebrow">APIs</span></div>
-  <h2>A REST API for calls and media forks, and machine-readable docs for every interface</h2>
-  <p class="lede2">The engine has three interfaces: a REST API, the call-app protocol to your call app, and the media stream. Each has a document in <code>media-engine: docs/api/</code>, indexed in <code>docs/api/README.md</code>.</p>
-  <div class="grid2">
-    <div class="card ok"><h4>REST API (<code>/v1</code>)</h4><ul>
-      <li>List and get active calls (<code>GET /v1/calls</code>, <code>GET /v1/calls/{callId}</code>); filter anchored calls with <code>?anchorId=</code>.</li>
-      <li>Hang up a call: <code>DELETE /v1/calls/{callId}</code> sends BYE on every leg and closes its forks.</li>
-      <li>List, start and stop media forks: <code>/v1/calls/{callId}/forks</code>. A started fork is a WebSocket push fork; a SIP dial-in fork shows in the list and can be stopped.</li>
-      <li>WebSocket forks connect only to hosts in <code>FORK_URL_ALLOWLIST</code>; an empty list refuses all of them.</li>
-      <li>Bearer token <code>CALLS_API_TOKEN</code>; listens on <code>CALLS_API_BIND</code>, default <code>127.0.0.1:9080</code>.</li>
-    </ul></div>
-    <div class="card"><h4>Where to read the docs</h4><ul>
-      <li>Swagger UI: <code>http://&lt;host&gt;:9001/docs</code> on the health port. The same document is at <code>/openapi.json</code>.</li>
-      <li>OpenAPI 3.1: <code>docs/api/openapi.json</code></li>
-      <li>AsyncAPI 3.0, call-app protocol: <code>docs/api/call-app-protocol.asyncapi.yaml</code></li>
-      <li>AsyncAPI 3.0, media stream and WebSocket forks: <code>docs/api/media-stream.asyncapi.yaml</code></li>
-      <li>SIP header reference (anchoring, SIP dial-in forks, handovers): <code>docs/api/sip-headers.md</code></li>
-    </ul></div>
-  </div>
-  <div class="tbl"><table>
-    <tr><th>Capability</th><th>Status</th><th>Interface</th></tr>
-    <tr><td>Call app drives the call (answer, listen, hangup, pause, redirect)</td><td><span class="pill p-green">built</span></td><td>Call-app protocol</td></tr>
-    <tr><td>Two-way audio to a WebSocket (L16, <code>killAudio</code>, DTMF)</td><td><span class="pill p-green">built</span></td><td>Media stream</td></tr>
-    <tr><td>Media anchoring and re-INVITE handover</td><td><span class="pill p-green">built</span></td><td>SIP headers</td></tr>
-    <tr><td>Media fork over SIP dial-in with a short-lived token</td><td><span class="pill p-green">built</span></td><td>SIP headers</td></tr>
-    <tr><td>Media fork over WebSocket, started by REST</td><td><span class="pill p-green">built</span></td><td>REST API, media stream</td></tr>
-    <tr><td>Hang up a call by REST</td><td><span class="pill p-green">built</span></td><td>REST API</td></tr>
-  </table></div>
-  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. Paths are relative to the root of <a href="https://github.com/alerios/media-engine">github.com/alerios/media-engine</a>.</p>
-</section>
-
 <section class="slide" id="repro">
-  <div class="sh"><span class="sn">13</span><span class="eyebrow">Reproduce</span></div>
-  <h2>The same calls run from the public repositories</h2>
+  <div class="sh"><span class="sn">14</span><span class="eyebrow">Try it</span></div>
+  <h2>Run the same calls on your machine</h2>
   <p class="lede2">One script starts the Decision Engine and voice-app from a <a href="https://github.com/alerios/voice-jev">voice-jev</a> checkout next to <a href="https://github.com/alerios/media-engine">media-engine</a>, brings up call-engine with docker compose, plays the recorded caller clips with SIPp and tears everything down on exit. Vendor credentials stay in voice-jev's gitignored <code>.env</code> and are never printed. Without credentials it runs on the mock decision profile and mock TTS.</p>
   <pre class="code">git clone https://github.com/alerios/media-engine
 git clone https://github.com/alerios/voice-jev
@@ -1719,7 +1761,7 @@ SIPP=1 cargo test -p call-engine --test sipp -- --ignored</pre>
 </section>
 </main>
 </div>
-<div class="deck-nav" role="navigation" aria-label="Slide controls"><button id="prev" aria-label="Previous slide">‹</button><span id="cnt">1 / 12</span><button id="next" aria-label="Next slide">›</button><button id="all">Expand all</button></div>
+<div class="deck-nav" role="navigation" aria-label="Slide controls"><button id="prev" aria-label="Previous slide">‹</button><span id="cnt">1 / 14</span><button id="next" aria-label="Next slide">›</button><button id="all">Expand all</button></div>
 <script>
 (()=>{
 const cpu=[["call-engine",[17,25,68]],["voice-app",[26,31,76]],["Decision Engine",[1,1,2]]];
