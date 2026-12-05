@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>media-engine: voice AI on the phone</title>
+<title>media-engine demo</title>
 <meta name="description" content="media-engine, an open-source Rust media server that puts voice-AI apps on the phone network, demoed with an AI booking assistant.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
 <style>
@@ -212,7 +212,7 @@ audio{width:100%;margin:6px 0 10px}
 
 <section class="slide" id="cover">
   <div class="sh"><span class="sn">01</span><span class="eyebrow">media-engine · open source · Apache-2.0</span></div>
-  <h1>Put your voice AI on the phone network</h1>
+  <h1>media-engine: an open-source SIP media server for voice-AI apps</h1>
   <p class="lede2">media-engine is an open-source media server written in Rust. It answers SIP calls and streams each caller's audio, both ways, to your voice-AI app over WebSockets, using the jambonz call-app protocol. Your app decides what happens next; the engine handles SIP, RTP, codecs and resampling. It can also sit in the media path of a call and send a read-only copy of the audio to recorders and real-time analytics.</p>
   <ul class="cv-pts">
     <li><b>SIP in, WebSocket out</b>Calls arrive from your SBC or SIP router; your app gets 16 kHz audio and call events</li>
