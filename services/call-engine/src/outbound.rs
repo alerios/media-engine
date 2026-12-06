@@ -4,8 +4,15 @@
 //! INVITE goes to it; with only the allowlist the INVITE goes straight to the `to` host (direct
 //! mode). The allowlist, when set, applies in both modes. Both unset: outbound is off.
 
+use crate::anchor::COriginator;
 use crate::anchor_headers::{source_matches, source_spec_valid};
+use crate::directory::{CallInfo, CallKind, LegInfo};
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 const DEFAULT_MAX_CONCURRENT: usize = 100;
 const DEFAULT_CPS: u32 = 10;
@@ -107,6 +114,373 @@ impl OutboundConfig {
     }
 }
 
+// ---------------------------------------------------------------- dialer types
+
+/// How long a finished outbound call (completed or failed) stays readable.
+pub const DEFAULT_RETENTION: Duration = Duration::from_secs(60);
+
+/// One outbound call to place.
+#[derive(Debug, Clone)]
+pub struct OutboundRequest {
+    /// The callee, a `sip:` URI.
+    pub to: String,
+    /// The caller identity shown to the app as `from` (the SIP From of the INVITE is rvoip's own).
+    pub from: Option<String>,
+    /// The `APP_ROUTES` key of the application that runs the call.
+    pub app: String,
+    /// How long the callee may take to answer (default 30 s, max 120 s).
+    pub timeout: Duration,
+    /// Extra headers on the INVITE.
+    pub headers: Vec<(String, String)>,
+}
+
+impl OutboundRequest {
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+    pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
+}
+
+/// Why a call was not placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaceError {
+    Disabled,
+    Draining,
+    NotAllowed,
+    TooMany,
+    RateLimited,
+    Invalid(String),
+}
+
+impl PlaceError {
+    /// The `reason` label of `outbound_rejected_total`.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            PlaceError::Disabled => "disabled",
+            PlaceError::Draining => "draining",
+            PlaceError::NotAllowed => "not_allowed",
+            PlaceError::TooMany => "too_many",
+            PlaceError::RateLimited => "rate_limited",
+            PlaceError::Invalid(_) => "invalid",
+        }
+    }
+}
+
+/// Where an outbound call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboundState {
+    Dialing,
+    Answered,
+    Completed,
+    Failed,
+}
+
+impl OutboundState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutboundState::Dialing => "dialing",
+            OutboundState::Answered => "answered",
+            OutboundState::Completed => "completed",
+            OutboundState::Failed => "failed",
+        }
+    }
+}
+
+/// Places outbound calls. Implemented by the engine.
+pub trait OutboundDialer: Send + Sync {
+    /// Start dialing; returns the call id at once. The call is tracked until it ends.
+    fn place(&self, req: OutboundRequest) -> Result<String, PlaceError>;
+    /// Whether `key` is an `APP_ROUTES` key (check it before `place`).
+    fn knows_app(&self, key: &str) -> bool;
+}
+
+const REJECT_METRICS: [&str; 6] = [
+    "outbound_rejected_total{reason=\"disabled\"}",
+    "outbound_rejected_total{reason=\"draining\"}",
+    "outbound_rejected_total{reason=\"not_allowed\"}",
+    "outbound_rejected_total{reason=\"too_many\"}",
+    "outbound_rejected_total{reason=\"rate_limited\"}",
+    "outbound_rejected_total{reason=\"invalid\"}",
+];
+
+const OUTCOME_METRICS: [&str; 5] = [
+    "outbound_calls_total{outcome=\"answered\"}",
+    "outbound_calls_total{outcome=\"failed\"}",
+    "outbound_calls_total{outcome=\"timeout\"}",
+    "outbound_calls_total{outcome=\"app_declined\"}",
+    "outbound_calls_total{outcome=\"cancelled\"}",
+];
+
+/// How an attempt ended (each counted once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Answered,
+    Failed,
+    Timeout,
+    AppDeclined,
+    Cancelled,
+}
+
+impl Outcome {
+    pub fn metric(self) -> &'static str {
+        OUTCOME_METRICS[self as usize]
+    }
+}
+
+pub fn reject_metric(e: &PlaceError) -> &'static str {
+    REJECT_METRICS[match e {
+        PlaceError::Disabled => 0,
+        PlaceError::Draining => 1,
+        PlaceError::NotAllowed => 2,
+        PlaceError::TooMany => 3,
+        PlaceError::RateLimited => 4,
+        PlaceError::Invalid(_) => 5,
+    }]
+}
+
+/// Registers the outbound counters at 0.
+pub fn register_metrics(m: &engine_common::health::Metrics) {
+    m.describe(
+        "outbound_calls_total",
+        "Outbound call attempts by outcome (answered, failed, timeout, app_declined, cancelled)",
+    );
+    m.describe(
+        "outbound_rejected_total",
+        "Outbound calls refused before dialing, by reason",
+    );
+    for n in REJECT_METRICS.iter().chain(OUTCOME_METRICS.iter()) {
+        m.register_counter(n);
+    }
+}
+
+// ---------------------------------------------------------------- SIP URI helpers
+
+/// `(user, host, rest-after-@)` of a `sip:`/`sips:` URI; the host has no brackets or port.
+fn split_uri(uri: &str) -> Option<(Option<&str>, &str, &str)> {
+    if uri
+        .chars()
+        .any(|c| c.is_whitespace() || c == '<' || c == '>')
+    {
+        return None;
+    }
+    let lower = uri.get(..5).map(str::to_ascii_lowercase);
+    let rest = match lower.as_deref() {
+        Some("sips:") => &uri[5..],
+        _ if uri.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("sip:")) => &uri[4..],
+        _ => return None,
+    };
+    let rest = rest.split('?').next().unwrap_or("");
+    let (user, hostpart) = match rest.rfind('@') {
+        Some(i) => (Some(&rest[..i]), &rest[i + 1..]),
+        None => (None, rest),
+    };
+    let hostport = hostpart.split(';').next().unwrap_or("");
+    let host = match hostport.strip_prefix('[') {
+        Some(r) => r.split(']').next()?,
+        None => hostport.split(':').next().unwrap_or(""),
+    };
+    (!host.is_empty()).then_some((user, host, hostpart))
+}
+
+/// The host of a SIP URI (None when it is not a valid `sip:`/`sips:` URI).
+pub fn uri_host(uri: &str) -> Option<&str> {
+    split_uri(uri).map(|(_, h, _)| h)
+}
+
+/// Where the INVITE for `to` is sent in proxy mode.
+///
+/// rvoip's `invite()` takes only the Request-URI and has no separate outbound-proxy setting
+/// (a `Route` header is not used for next-hop resolution), so the proxy is the INVITE target and
+/// the callee's user part is carried in the Request-URI user: `sip:<user of to>@<proxy host:port>`.
+/// The callee's host is dropped: the proxy routes by the user part, like the anchor's leg C.
+pub fn proxy_target(proxy: &str, to: &str) -> Option<String> {
+    let (_, _, proxy_hostpart) = split_uri(proxy)?;
+    let (user, _, _) = split_uri(to)?;
+    let user = user.map(|u| u.split(':').next().unwrap_or(u));
+    Some(match user {
+        Some(u) if !u.is_empty() => format!("sip:{u}@{proxy_hostpart}"),
+        _ => format!("sip:{proxy_hostpart}"),
+    })
+}
+
+// ---------------------------------------------------------------- tracking
+
+/// `cps` tokens per second, burst `cps`.
+struct TokenBucket {
+    cap: f64,
+    tokens: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    fn new(cps: u32) -> TokenBucket {
+        TokenBucket {
+            cap: cps as f64,
+            tokens: cps as f64,
+            last: Instant::now(),
+        }
+    }
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + dt * self.cap).min(self.cap);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct Rec {
+    state: OutboundState,
+    since: SystemTime,
+    /// When it completed or failed.
+    finished: Option<Instant>,
+    cancel: CancellationToken,
+}
+
+/// The outbound state shared by the engine: config, originator, live and recently finished calls.
+pub struct Outbound {
+    pub cfg: OutboundConfig,
+    pub orig: Arc<dyn COriginator>,
+    pub retention: Duration,
+    /// Dialing tasks (the drain waits for their CANCELs).
+    pub tasks: TaskTracker,
+    /// Cancelled at shutdown: every dialing attempt is abandoned.
+    pub cancel: CancellationToken,
+    bucket: Mutex<TokenBucket>,
+    calls: Mutex<HashMap<String, Rec>>,
+}
+
+fn leg(state: OutboundState) -> LegInfo {
+    LegInfo {
+        leg: "A",
+        role: "callee",
+        state: match state {
+            OutboundState::Dialing => "setup",
+            OutboundState::Answered => "active",
+            OutboundState::Completed | OutboundState::Failed => "ended",
+        },
+    }
+}
+
+fn info(id: &str, r: &Rec) -> CallInfo {
+    CallInfo {
+        call_id: id.to_string(),
+        kind: CallKind::Hosted,
+        anchor_id: None,
+        since: r.since,
+        legs: vec![leg(r.state)],
+        direction: "outbound",
+        state: r.state.as_str(),
+    }
+}
+
+impl Outbound {
+    pub fn new(cfg: OutboundConfig, orig: Arc<dyn COriginator>) -> Outbound {
+        let bucket = Mutex::new(TokenBucket::new(cfg.cps));
+        Outbound {
+            cfg,
+            orig,
+            retention: DEFAULT_RETENTION,
+            tasks: TaskTracker::new(),
+            cancel: CancellationToken::new(),
+            bucket,
+            calls: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Rec>> {
+        let mut g = self.calls.lock().unwrap_or_else(|p| p.into_inner());
+        let keep = self.retention;
+        g.retain(|_, r| r.finished.is_none_or(|t| t.elapsed() < keep));
+        g
+    }
+
+    /// Checks `to` against the allowlist (a host that is not an IP literal never passes when set).
+    pub fn allows(&self, host: &str) -> bool {
+        match &self.cfg.allow {
+            None => true,
+            Some(a) => host.parse::<IpAddr>().is_ok_and(|ip| a.contains(ip)),
+        }
+    }
+
+    /// The INVITE target for `to`.
+    pub fn target(&self, to: &str) -> Option<String> {
+        match &self.cfg.mode {
+            OutboundMode::Direct => Some(to.to_string()),
+            OutboundMode::Proxy(p) => proxy_target(p, to),
+        }
+    }
+
+    /// Admits a call (live count, then rate) and tracks it as dialing. Returns its cancel token.
+    pub fn admit(&self, id: &str) -> Result<CancellationToken, PlaceError> {
+        let mut g = self.lock();
+        let live = g
+            .values()
+            .filter(|r| matches!(r.state, OutboundState::Dialing | OutboundState::Answered))
+            .count();
+        if live >= self.cfg.max_concurrent {
+            return Err(PlaceError::TooMany);
+        }
+        if !self.bucket.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            return Err(PlaceError::RateLimited);
+        }
+        let cancel = self.cancel.child_token();
+        g.insert(
+            id.to_string(),
+            Rec {
+                state: OutboundState::Dialing,
+                since: SystemTime::now(),
+                finished: None,
+                cancel: cancel.clone(),
+            },
+        );
+        Ok(cancel)
+    }
+
+    pub fn set_state(&self, id: &str, state: OutboundState) {
+        if let Some(r) = self.lock().get_mut(id) {
+            r.state = state;
+            if matches!(state, OutboundState::Completed | OutboundState::Failed) {
+                r.finished = Some(Instant::now());
+            }
+        }
+    }
+
+    pub fn is_outbound(&self, id: &str) -> bool {
+        self.lock().contains_key(id)
+    }
+
+    pub fn info(&self, id: &str) -> Option<CallInfo> {
+        self.lock().get(id).map(|r| info(id, r))
+    }
+
+    pub fn infos(&self) -> Vec<CallInfo> {
+        self.lock().iter().map(|(id, r)| info(id, r)).collect()
+    }
+
+    /// Abandon a call that is still dialing. False for any other state or an unknown id.
+    pub fn cancel_dialing(&self, id: &str) -> bool {
+        match self.lock().get(id) {
+            Some(r) if r.state == OutboundState::Dialing && !r.cancel.is_cancelled() => {
+                r.cancel.cancel();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Shutdown: abandon every dialing attempt and wait for the CANCELs to go out.
+    pub async fn drain(&self) {
+        self.cancel.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
+        self.orig.drain().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +547,45 @@ mod tests {
         .unwrap();
         assert!(matches!(c.mode, OutboundMode::Proxy(_)));
         assert!(c.allow.unwrap().contains("10.9.9.9".parse().unwrap()));
+    }
+
+    #[test]
+    fn uri_host_forms() {
+        assert_eq!(uri_host("sip:+15551@10.1.2.3"), Some("10.1.2.3"));
+        assert_eq!(
+            uri_host("sip:+15551@10.1.2.3:5070;transport=udp"),
+            Some("10.1.2.3")
+        );
+        assert_eq!(uri_host("sips:bob@host.example"), Some("host.example"));
+        assert_eq!(uri_host("sip:[2001:db8::1]:5060"), Some("2001:db8::1"));
+        assert_eq!(uri_host("sip:a@b?X=1"), Some("b"));
+        assert_eq!(uri_host("tel:+1555"), None);
+        assert_eq!(uri_host("sip:"), None);
+        assert_eq!(uri_host("sip:a@"), None);
+        assert_eq!(uri_host("sip:a b@c"), None);
+    }
+
+    #[test]
+    fn proxy_target_keeps_user_drops_host() {
+        assert_eq!(
+            proxy_target("sip:10.0.0.5:5060", "sip:+15551@carrier.example").as_deref(),
+            Some("sip:+15551@10.0.0.5:5060")
+        );
+        assert_eq!(
+            proxy_target("sip:u@10.0.0.5:5060;lr", "sip:+15551:pw@1.2.3.4").as_deref(),
+            Some("sip:+15551@10.0.0.5:5060;lr")
+        );
+        assert_eq!(
+            proxy_target("sip:10.0.0.5", "sip:1.2.3.4").as_deref(),
+            Some("sip:10.0.0.5")
+        );
+    }
+
+    #[test]
+    fn token_bucket_bursts_then_refuses() {
+        let mut b = TokenBucket::new(2);
+        assert!(b.take());
+        assert!(b.take());
+        assert!(!b.take());
     }
 }

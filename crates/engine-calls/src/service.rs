@@ -350,6 +350,11 @@ impl CallService {
         CallService { inner }
     }
 
+    /// Whether `key` is an `APP_ROUTES` key (exact match, `*` included).
+    pub fn has_route(&self, key: &str) -> bool {
+        self.inner.cfg.routes.get_key(key).is_some()
+    }
+
     pub fn active_calls(&self) -> usize {
         lock(&self.inner.reg).calls.len()
     }

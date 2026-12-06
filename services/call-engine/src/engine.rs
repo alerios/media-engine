@@ -14,6 +14,9 @@ use crate::bridge::{self, BoxFuture, BridgeConfig, BridgeEvent, BridgeHandle, Ca
 use crate::directory::{AnchoredDirectory, CallDirectory, CallInfo, CallKind, LegInfo};
 use crate::forks::{ForkDoor, ForkInvite};
 use crate::media_io;
+use crate::outbound::{
+    Outbound, OutboundConfig, OutboundDialer, OutboundRequest, OutboundState, Outcome, PlaceError,
+};
 use crate::voip::{InboundCall, Voip};
 use anyhow::Result;
 use engine_calls::actions::ListenAction;
@@ -44,6 +47,18 @@ pub struct Accepted {
     pub hangup: Box<dyn Hangup>,
     /// Inbound media activity, for the engine's own RTP inactivity watchdog.
     pub media: Box<dyn MediaProbe>,
+}
+
+impl From<LegParts> for Accepted {
+    /// An answered leg as a hosted call: re-INVITEs and the DTMF relay (anchoring only) are dropped.
+    fn from(p: LegParts) -> Accepted {
+        Accepted {
+            io: p.io,
+            ended: p.ended,
+            hangup: p.hangup,
+            media: p.media,
+        }
+    }
 }
 
 /// A snapshot of a call's inbound media.
@@ -405,6 +420,8 @@ fn hosted_info(id: &str, since: SystemTime, state: &'static str) -> CallInfo {
             role: "caller",
             state,
         }],
+        direction: "inbound",
+        state: "answered",
     }
 }
 
@@ -501,6 +518,8 @@ pub struct Engine {
     names: Arc<HeaderNames>,
     /// Header prefixes removed from hosted INVITEs of untrusted sources.
     strip: StripPrefixes,
+    /// Outbound calling (`OUTBOUND_*`); `None` = off.
+    outbound: Option<Arc<Outbound>>,
 }
 
 impl Engine {
@@ -547,7 +566,25 @@ impl Engine {
             trust: TrustedSources::default(),
             names: Arc::new(HeaderNames::default()),
             strip: StripPrefixes::default(),
+            outbound: None,
         }
+    }
+
+    /// Enable outbound calling: [`OutboundDialer::place`] originates through `orig`, then runs the
+    /// call as a hosted call whose app is the requested `APP_ROUTES` key.
+    pub fn with_outbound(mut self, cfg: OutboundConfig, orig: Arc<dyn COriginator>) -> Engine {
+        crate::outbound::register_metrics(&self.metrics);
+        self.outbound = Some(Arc::new(Outbound::new(cfg, orig)));
+        self
+    }
+
+    /// How long a finished outbound call stays readable (default 60 s). Call right after
+    /// [`Engine::with_outbound`], before the engine is cloned.
+    pub fn with_outbound_retention(mut self, d: Duration) -> Engine {
+        if let Some(o) = self.outbound.as_mut().and_then(Arc::get_mut) {
+            o.retention = d;
+        }
+        self
     }
 
     /// Sources whose anchor, fork and handover headers reach the hosted application (`ANCHOR_TRUSTED_SOURCES`);
@@ -602,6 +639,7 @@ impl Engine {
         Arc::new(EngineDirectory {
             slots: self.slots.clone(),
             svc: self.svc.clone(),
+            outbound: self.outbound.clone(),
             anchored: self
                 .anchor
                 .as_ref()
@@ -654,8 +692,8 @@ impl Engine {
 
     /// Stop accepting (new INVITEs get 503), hang up active calls, wait up to `wait` in total.
     ///
-    /// Hosted calls, anchored calls and fork legs drain concurrently inside the same
-    /// `wait`: new hosted INVITEs, anchor B legs and dial-ins get 503 at once; an anchor B still
+    /// Hosted calls, anchored calls, fork legs and outbound attempts still dialing (their CANCELs
+    /// are sent) drain concurrently inside the same `wait`: new hosted INVITEs, anchor B legs and dial-ins get 503 at once; an anchor B still
     /// setting up C gets 503 (C cancelled or hung up); live anchored calls get BYE on B and C;
     /// fork legs get BYE when their call ends. All BYEs are awaited until `wait` runs out.
     pub async fn shutdown(&self, wait: Duration) {
@@ -671,8 +709,13 @@ impl Engine {
                 door.drain().await;
             }
         };
+        let outbound = async {
+            if let Some(o) = &self.outbound {
+                o.drain().await;
+            }
+        };
         let all = async {
-            tokio::join!(self.svc.shutdown(wait), anchors, forks);
+            tokio::join!(self.svc.shutdown(wait), anchors, forks, outbound);
         };
         if tokio::time::timeout(wait, all).await.is_err() {
             tracing::warn!(
@@ -840,7 +883,7 @@ impl Engine {
         }
     }
 
-    async fn attach(&self, id: String, acc: Accepted) {
+    async fn attach(&self, id: String, acc: Accepted) -> CancellationToken {
         let Accepted {
             io,
             ended,
@@ -871,6 +914,66 @@ impl Engine {
                 slot.end_local().await;
             }
         }
+        slot.gone.clone()
+    }
+
+    /// One outbound attempt: originate, then hand the answered leg to the call app.
+    async fn dial(
+        self,
+        ob: Arc<Outbound>,
+        id: String,
+        req: OutboundRequest,
+        target: String,
+        cancel: CancellationToken,
+    ) {
+        // `biased` + cancel first: an attempt started after the drain began never originates.
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            r = tokio::time::timeout(req.timeout, ob.orig.originate(&target, req.headers.clone())) => Some(r),
+        };
+        let parts = match res {
+            None => return self.dial_end(&ob, &id, Outcome::Cancelled),
+            Some(Err(_)) => return self.dial_end(&ob, &id, Outcome::Timeout),
+            Some(Ok(Err(e))) => {
+                tracing::warn!(call_id = %id, error = %e, "outbound call failed");
+                return self.dial_end(&ob, &id, Outcome::Failed);
+            }
+            Some(Ok(Ok(p))) => p,
+        };
+        let source = crate::outbound::uri_host(&req.to)
+            .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+            .map_or_else(|| ([0, 0, 0, 0], 0).into(), |ip| (ip, 0).into());
+        let info = NewCall {
+            call_id: id.clone(),
+            from: req.from.clone().unwrap_or_default(),
+            to: req.to.clone(),
+            request_uri: req.to.clone(),
+            headers: req.headers.clone(),
+            source,
+            direction: Direction::Outbound,
+            route_key: Some(req.app.clone()),
+        };
+        if self.svc.new_call(info).await.is_err() {
+            // The callee answered but the app will not take the call: BYE it. The service never
+            // tracked the call, so it reports no `completed` for it from here.
+            parts.hangup.hangup().await;
+            return self.dial_end(&ob, &id, Outcome::AppDeclined);
+        }
+        self.metrics.inc(Outcome::Answered.metric());
+        ob.set_state(&id, OutboundState::Answered);
+        self.slots.begin_accept(&id);
+        let gone = self.attach(id.clone(), Accepted::from(parts)).await;
+        // The call lives on as a hosted call; when its slot is retired it is completed.
+        tokio::spawn(async move {
+            gone.cancelled().await;
+            ob.set_state(&id, OutboundState::Completed);
+        });
+    }
+
+    fn dial_end(&self, ob: &Outbound, id: &str, outcome: Outcome) {
+        self.metrics.inc(outcome.metric());
+        ob.set_state(id, OutboundState::Failed);
     }
 
     /// The engine's RTP inactivity watchdog for one call. Ends with the call (`gone`). When it
@@ -957,18 +1060,94 @@ impl Engine {
     }
 }
 
+impl OutboundDialer for Engine {
+    fn place(&self, req: OutboundRequest) -> Result<String, PlaceError> {
+        self.place_call(req).inspect_err(|e| {
+            self.metrics.inc(crate::outbound::reject_metric(e));
+            tracing::info!(reason = e.reason(), "outbound call refused");
+        })
+    }
+
+    fn knows_app(&self, key: &str) -> bool {
+        self.svc.has_route(key)
+    }
+}
+
+impl Engine {
+    /// The checks, in order: off, draining, invalid, destination not allowed, too many live
+    /// calls, rate. Then the attempt runs in a tracked task; the call id is returned at once.
+    pub fn place_call(&self, req: OutboundRequest) -> Result<String, PlaceError> {
+        let Some(ob) = self.outbound.clone() else {
+            return Err(PlaceError::Disabled);
+        };
+        if self.draining.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PlaceError::Draining);
+        }
+        let Some(host) = crate::outbound::uri_host(&req.to) else {
+            return Err(PlaceError::Invalid("to must be a sip: URI".into()));
+        };
+        if req.timeout.is_zero() || req.timeout > OutboundRequest::MAX_TIMEOUT {
+            return Err(PlaceError::Invalid(
+                "timeout must be between 1 ms and 120 s".into(),
+            ));
+        }
+        if !ob.allows(host) {
+            return Err(PlaceError::NotAllowed);
+        }
+        let Some(target) = ob.target(&req.to) else {
+            return Err(PlaceError::Invalid("to must be a sip: URI".into()));
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let cancel = ob.admit(&id)?;
+        let task = self
+            .clone()
+            .dial(ob.clone(), id.clone(), req, target, cancel);
+        ob.tasks.spawn(task);
+        Ok(id)
+    }
+}
+
 // ---------------------------------------------------------------- call directory
 
 /// Hosted calls (the engine's slots) and anchored calls (the anchor's registry).
 struct EngineDirectory {
     slots: Arc<Slots>,
     svc: CallService,
+    outbound: Option<Arc<Outbound>>,
     anchored: Option<AnchoredDirectory>,
+}
+
+impl EngineDirectory {
+    /// A hosted call that was placed by us is outbound and its leg is the callee.
+    fn tag(&self, mut i: CallInfo) -> CallInfo {
+        if self
+            .outbound
+            .as_ref()
+            .is_some_and(|o| o.is_outbound(&i.call_id))
+        {
+            i.direction = "outbound";
+            for l in &mut i.legs {
+                l.role = "callee";
+            }
+        }
+        i
+    }
 }
 
 impl CallDirectory for EngineDirectory {
     fn list(&self) -> Vec<CallInfo> {
-        let mut v = self.slots.infos();
+        let mut v: Vec<CallInfo> = self
+            .slots
+            .infos()
+            .into_iter()
+            .map(|i| self.tag(i))
+            .collect();
+        // Outbound calls not (yet or any more) hosted: dialing, finished.
+        if let Some(o) = &self.outbound {
+            let have: std::collections::HashSet<String> =
+                v.iter().map(|i| i.call_id.clone()).collect();
+            v.extend(o.infos().into_iter().filter(|i| !have.contains(&i.call_id)));
+        }
         v.sort_by(|a, b| a.since.cmp(&b.since).then(a.call_id.cmp(&b.call_id)));
         if let Some(a) = &self.anchored {
             v.extend(a.list());
@@ -979,6 +1158,8 @@ impl CallDirectory for EngineDirectory {
     fn get(&self, call_id: &str) -> Option<CallInfo> {
         self.slots
             .info(call_id)
+            .map(|i| self.tag(i))
+            .or_else(|| self.outbound.as_ref().and_then(|o| o.info(call_id)))
             .or_else(|| self.anchored.as_ref().and_then(|a| a.get(call_id)))
     }
 
@@ -1012,10 +1193,20 @@ impl CallDirectory for EngineDirectory {
                     true
                 }
                 Taken::AlreadyFlagged => false,
-                Taken::Unknown => match &self.anchored {
-                    Some(a) => a.hang_up(&call_id).await,
-                    None => false,
-                },
+                Taken::Unknown => {
+                    // Still dialing: abandon the attempt (CANCEL).
+                    if self
+                        .outbound
+                        .as_ref()
+                        .is_some_and(|o| o.cancel_dialing(&call_id))
+                    {
+                        return true;
+                    }
+                    match &self.anchored {
+                        Some(a) => a.hang_up(&call_id).await,
+                        None => false,
+                    }
+                }
             }
         })
     }

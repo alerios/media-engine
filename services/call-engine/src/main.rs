@@ -68,6 +68,9 @@ async fn main() -> anyhow::Result<()> {
         .with_header_names(names.clone())
         .with_strip_prefixes(StripPrefixes::from_env())
         .with_trust(TrustedSources::from_env());
+    if let Some(o) = outbound {
+        engine = engine.with_outbound(o, voip.clone());
+    }
     // Forks attach only to anchored calls: without anchoring the Calls API lists none.
     let mut forks = ForkTable::default();
     // Media anchoring is opt-in: without ANCHOR_NEXT_HOP_URI every INVITE takes the route path as always.

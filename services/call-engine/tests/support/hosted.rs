@@ -22,6 +22,12 @@ pub type AppLog = Arc<Mutex<Vec<Value>>>;
 /// A call app that acks `session:new` with `[answer, pause 60]`.
 #[allow(clippy::result_large_err)]
 async fn start_app() -> (String, AppLog) {
+    start_app_with(json!([{"verb":"answer"},{"verb":"pause","length":60}])).await
+}
+
+/// A call app that acks `session:new` with `verbs`.
+#[allow(clippy::result_large_err)]
+pub async fn start_app_with(verbs: Value) -> (String, AppLog) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let log: AppLog = Arc::default();
@@ -30,6 +36,7 @@ async fn start_app() -> (String, AppLog) {
         loop {
             let Ok((s, _)) = l.accept().await else { return };
             let log = log2.clone();
+            let verbs2 = verbs.clone();
             tokio::spawn(async move {
                 let cb = |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                           mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
@@ -47,9 +54,7 @@ async fn start_app() -> (String, AppLog) {
                     let Message::Text(t) = m else { continue };
                     let v: Value = serde_json::from_str(t.as_str()).unwrap();
                     if v["type"] == "session:new" {
-                        let ack = json!({"type":"ack","msgid":v["msgid"],"data":[
-                            {"verb":"answer"},{"verb":"pause","length":60}
-                        ]});
+                        let ack = json!({"type":"ack","msgid":v["msgid"],"data":verbs2});
                         let _ = w.send(Message::text(ack.to_string())).await;
                     }
                     log.lock().unwrap().push(v);
@@ -157,6 +162,7 @@ impl CallSource for FakeVoip {
 
 /// A hosted-only engine (no anchoring) fed by fake INVITEs.
 pub struct Hosted {
+    pub metrics: Arc<Metrics>,
     pub engine: Engine,
     pub app: AppLog,
     invites: mpsc::UnboundedSender<Box<dyn Incoming>>,
@@ -170,16 +176,27 @@ impl Hosted {
     /// Like `new`, with `tweak` applied to the engine (e.g. `with_anchor`).
     pub async fn build(tweak: impl FnOnce(Engine) -> Engine) -> Hosted {
         let (url, app) = start_app().await;
+        Self::build_on(url, app, tweak).await
+    }
+
+    /// Like `build`, over an already started app (see `start_app_with`).
+    pub async fn build_on(
+        url: String,
+        app: AppLog,
+        tweak: impl FnOnce(Engine) -> Engine,
+    ) -> Hosted {
         let cfg = Config {
             routes: Routes::with_default(&url),
             ..Config::default()
         };
-        let engine = tweak(Engine::new(cfg, Arc::new(Metrics::default())).with_media_watch(None));
+        let metrics = Arc::new(Metrics::default());
+        let engine = tweak(Engine::new(cfg, metrics.clone()).with_media_watch(None));
         let (invites, rx) = mpsc::unbounded_channel();
         let e2 = engine.clone();
         let src = Arc::new(FakeVoip(tokio::sync::Mutex::new(rx)));
         tokio::spawn(async move { e2.run(src).await });
         Hosted {
+            metrics,
             engine,
             app,
             invites,
@@ -224,6 +241,13 @@ impl Hosted {
         };
         self.invites.send(Box::new(inc)).ok().unwrap();
         probe
+    }
+
+    pub fn counter(&self, name: &str) -> u64 {
+        self.metrics
+            .counters
+            .get(name)
+            .map_or(0, |c| c.load(Ordering::Relaxed))
     }
 
     /// `call:status` messages with `call_status == status` the app received for `call_id`.
