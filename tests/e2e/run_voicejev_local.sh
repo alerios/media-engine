@@ -21,9 +21,11 @@ CLIPS="${CLIPS:-yes-book-it angry-wants-human}"
 # OUTBOUND_CLIPS (default empty): e.g. "person_yes voicemail voicemail-after-ringtone screener" also runs each outbound clip
 # (tests/e2e/voicejev_outbound_call.sh) after the inbound ones. Outbound pins its own engine settings and a per-run token.
 OUTBOUND_CLIPS="${OUTBOUND_CLIPS:-}"
-export OUTBOUND_TO_ALLOW=127.0.0.1 OUTBOUND_PROXY_URI="" OUTBOUND_MAX_CONCURRENT=100 OUTBOUND_CPS=10 CALLS_API_BIND=127.0.0.1:9080
-{ set +x; } 2>/dev/null
-CALLS_API_TOKEN="$(python3 -I -c 'import secrets;print(secrets.token_hex(24))')"; export CALLS_API_TOKEN
+if [ -n "$OUTBOUND_CLIPS" ]; then
+  export OUTBOUND_TO_ALLOW=127.0.0.1 OUTBOUND_PROXY_URI="" OUTBOUND_MAX_CONCURRENT=100 OUTBOUND_CPS=10 CALLS_API_BIND=127.0.0.1:9080
+  { set +x; } 2>/dev/null
+  CALLS_API_TOKEN="$(python3 -I -c 'import secrets;print(secrets.token_hex(24))')"; export CALLS_API_TOKEN
+fi
 COMPOSE=(docker compose -p media-engine-e2e -f deploy/compose/docker-compose.yml --profile e2e)
 STATUS=0; PIDS=()
 
@@ -40,7 +42,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for p in 9001 8088 8100 9080 "$E2E_SIP_PORT"; do
+if [ -n "$OUTBOUND_CLIPS" ]; then for t in jq bc; do command -v "$t" >/dev/null || { echo "FAIL: $t is required for OUTBOUND_CLIPS" >&2; STATUS=1; exit 1; }; done; fi
+
+PORTS=(9001 8088 8100 "$E2E_SIP_PORT"); [ -n "$OUTBOUND_CLIPS" ] && PORTS+=(9080)
+for p in "${PORTS[@]}"; do
   if ss -H -tln "sport = :$p" | grep -q .; then echo "FAIL: TCP port $p is in use" >&2; STATUS=1; exit 1; fi
 done
 if ss -H -uln "sport = :${E2E_SIP_PORT}" | grep -q .; then echo "FAIL: UDP ${E2E_SIP_PORT} in use; set E2E_SIP_PORT" >&2; STATUS=1; exit 1; fi

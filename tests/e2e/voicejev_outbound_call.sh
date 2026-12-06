@@ -17,6 +17,7 @@ case "$clip" in
   *) echo "unknown clip: $clip" >&2; exit 2 ;;
 esac
 : "${VOICEAPP_CALLS_DIR:?set VOICEAPP_CALLS_DIR to the CALLS_DIR of voice-app}"
+for t in jq bc; do command -v "$t" >/dev/null || { echo "VOICEJEV OUTBOUND FAIL: $t is required" >&2; exit 1; }; done
 { set +x; } 2>/dev/null
 : "${CALLS_API_TOKEN:?set CALLS_API_TOKEN (the Calls API token of the engine)}"
 UAS_PORT="${UAS_PORT:-15197}"
@@ -64,12 +65,16 @@ t1=$(date +%s.%N)
 if [ "$rc" -ne 0 ]; then cat "$WORK/sipp.log" >&2; echo "VOICEJEV OUTBOUND FAIL ($clip): sipp callee exited with $rc" >&2; exit 1; fi
 printf 'call duration (POST to BYE): %.1f s\n' "$(echo "$t1 - $t0" | bc -l)"
 
+# The engine's callId is not voice-app's call_sid (the engine mints a fresh uuid for session:new) and the log carries
+# no other per-call field, so the log is tied to this call by "newest after the marker" and by being the ONLY new one.
 log=""
 for _ in $(seq 1 20); do
   log="$(find "$VOICEAPP_CALLS_DIR" -name '*.json' -newer "$marker" -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)"
   [ -n "$log" ] && [ "$(jq -r '.reason // empty' "$log" 2>/dev/null)" != "" ] && break
   sleep 0.5
 done
+nlogs="$(find "$VOICEAPP_CALLS_DIR" -name '*.json' -newer "$marker" | wc -l)"
+[ "$nlogs" -le 1 ] || { echo "VOICEJEV OUTBOUND FAIL ($clip): $nlogs call logs appeared during this call (expected 1)" >&2; exit 1; }
 [ -n "$log" ] || { echo "VOICEJEV OUTBOUND FAIL ($clip): no new call log in $VOICEAPP_CALLS_DIR" >&2; exit 1; }
 echo "call log: $log"
 jq -c '{call_sid, reason, first_prompt_ms}' "$log"
