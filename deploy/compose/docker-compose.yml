@@ -56,6 +56,11 @@ services:
       - FORK_URL_ALLOWLIST
       - CALLS_API_BIND
       - CALLS_API_TOKEN
+      # Outbound calls (POST /v1/calls), all optional
+      - OUTBOUND_PROXY_URI
+      - OUTBOUND_TO_ALLOW
+      - OUTBOUND_MAX_CONCURRENT
+      - OUTBOUND_CPS
       - RUST_LOG
     healthcheck:
       <<: *health

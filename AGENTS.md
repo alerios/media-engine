@@ -116,7 +116,10 @@ names are configurable (`SIP_HDR_*`); see `docs/api/sip-headers.md` for the full
   every m-line `recvonly` 488, anchor id anchored live here 404, fork id on the call's allowlist 403, source = the entry's
   `expected_source` 403, 5 attaches per minute per anchored call 429, `jti` unused 401. `dual` = two `sendonly` streams
   labelled `caller` (from B) and `handler` (to the caller, from C); `mono` = one mixed stream.
-- Calls API: REST under `/v1/calls` (lookup by `?anchorId=`, hangup, forks), bearer-authenticated; documented in
+- Calls API: REST under `/v1/calls` (lookup by `?anchorId=`, hangup, forks, and `POST /v1/calls` to place an outbound call:
+  `{to, from?, app, timeoutSecs?, headers?}` -> 201 `{callId, state:"dialing"}`; direct mode sends the INVITE to the `to` host
+  (must be in `OUTBOUND_TO_ALLOW`), proxy mode sends it to `OUTBOUND_PROXY_URI`; `session:new` `direction` is `outbound`;
+  `tests/e2e/outbound_call.sh` is the end to end), bearer-authenticated; documented in
   `docs/api/openapi.json` and served with Swagger UI on the health port.
 - If UDP 5060 is taken on your machine, set `E2E_SIP_PORT` (for example `E2E_SIP_PORT=15060`).
 - rvoip is pinned to the fork `alerios/rvoip` (`[patch.crates-io]`, one `rev` for all 16 crates; `deny.toml` allows that

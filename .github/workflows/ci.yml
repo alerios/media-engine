@@ -38,5 +38,7 @@ jobs:
       # sipp is not packaged for Ubuntu 24.04: the e2e builds it into a container (deploy/compose/Dockerfile, target sipp).
       - name: Echo call end to end
         run: bash tests/e2e/echo_call.sh
+      - name: Outbound call end to end
+        run: bash tests/e2e/outbound_call.sh
       - name: Anchoring and forks end to end
         run: bash tests/e2e/anchor_fork_e2e.sh

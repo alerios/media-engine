@@ -20,6 +20,9 @@ and the document are unauthenticated; the `/v1` routes need `Authorization: Bear
 `callId` in the paths is the call's SIP Call-ID (for a hosted call, the `call_id` the call app
 gets in `session:new`), percent-encoded.
 
+`POST /v1/calls` places an outbound call (see the `create_call` operation in the OpenAPI document); the app
+then sees `session:new` with `direction: outbound` once the callee answers.
+
 ## AsyncAPI documents
 
 Open [AsyncAPI Studio](https://studio.asyncapi.com) (or any AsyncAPI 3 viewer) and paste the
