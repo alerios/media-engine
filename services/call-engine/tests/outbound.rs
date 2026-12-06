@@ -11,7 +11,7 @@ use call_engine::outbound::{
     AllowList, OutboundConfig, OutboundDialer, OutboundMode, OutboundRequest, PlaceError,
 };
 use engine_calls::service::EndReason;
-use hosted::{Hosted, start_app_with};
+use hosted::{Hosted, start_app_slow, start_app_with};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -285,8 +285,9 @@ async fn app_declines_hangs_up_callee() {
     .await;
     assert_eq!(d.callee().hangups.load(Ordering::SeqCst), 1);
     assert_eq!(h.counter(ANSWERED), 0);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(h.statuses(&id, "completed") <= 1);
+    // The service's guard reports the declined call to the app exactly once.
+    wait_until("completed", || h.statuses(&id, "completed") >= 1).await;
+    assert_eq!(h.statuses(&id, "completed"), 1);
 }
 
 #[tokio::test]
@@ -411,4 +412,68 @@ async fn hang_up_cancels_a_dialing_call() {
     assert!(h.engine.directory().hang_up(&id).await);
     wait_until("cancelled", || h.counter(CANCELLED) == 1).await;
     assert_eq!(d.abandoned.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn hang_up_during_the_app_ack_window_ends_the_call() {
+    let (url, app) = start_app_slow(
+        json!([{"verb":"answer"},{"verb":"pause","length":60}]),
+        Duration::from_millis(800),
+    )
+    .await;
+    let d = FakeDialer::new(Mode::Answer);
+    let d2 = d.clone();
+    let h = Hosted::build_on(url, app, move |e| e.with_outbound(cfg(10, 10), d2)).await;
+    let id = h
+        .engine
+        .place(req("sip:+1555@carrier.example", 5000))
+        .unwrap();
+    wait_until("callee answered", || !d.callees.lock().unwrap().is_empty()).await;
+    assert_eq!(view(&h, &id).unwrap().state, "dialing");
+    assert!(h.engine.directory().hang_up(&id).await);
+    wait_until("failed", || {
+        view(&h, &id).is_some_and(|i| i.state == "failed")
+    })
+    .await;
+    assert_eq!(h.counter(CANCELLED), 1);
+    assert_eq!(h.counter(ANSWERED), 0);
+    assert_eq!(d.callee().hangups.load(Ordering::SeqCst), 1);
+    assert!(
+        h.engine
+            .directory()
+            .list()
+            .iter()
+            .all(|i| i.state != "answered")
+    );
+}
+
+#[tokio::test]
+async fn answer_concurrent_with_shutdown_does_not_outlive_the_drain() {
+    let (url, app) = start_app_slow(
+        json!([{"verb":"answer"},{"verb":"pause","length":60}]),
+        Duration::from_millis(500),
+    )
+    .await;
+    let d = FakeDialer::new(Mode::Answer);
+    let d2 = d.clone();
+    let h = Hosted::build_on(url, app, move |e| e.with_outbound(cfg(10, 10), d2)).await;
+    let id = h
+        .engine
+        .place(req("sip:+1555@carrier.example", 5000))
+        .unwrap();
+    wait_until("callee answered", || !d.callees.lock().unwrap().is_empty()).await;
+    within(h.engine.shutdown(Duration::from_secs(3))).await;
+    assert_eq!(d.callee().hangups.load(Ordering::SeqCst), 1);
+    assert_eq!(h.counter(ANSWERED), 0);
+    assert!(
+        view(&h, &id).is_none_or(|i| i.state == "failed" || i.state == "completed"),
+        "not live after the drain"
+    );
+    assert!(
+        h.engine
+            .directory()
+            .list()
+            .iter()
+            .all(|i| i.state != "answered")
+    );
 }

@@ -449,6 +449,18 @@ impl Outbound {
         }
     }
 
+    /// The app took the call: `Answered`, unless a cancel (hang up, drain) came in meanwhile.
+    /// Decided under the table lock, so a `cancel_dialing` that returned true is never lost.
+    pub fn mark_answered(&self, id: &str) -> bool {
+        match self.lock().get_mut(id) {
+            Some(r) if !r.cancel.is_cancelled() => {
+                r.state = OutboundState::Answered;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_outbound(&self, id: &str) -> bool {
         self.lock().contains_key(id)
     }

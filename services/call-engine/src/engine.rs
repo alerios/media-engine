@@ -941,6 +941,11 @@ impl Engine {
             }
             Some(Ok(Ok(p))) => p,
         };
+        // Cancelled (hang up, drain) just as the callee answered: BYE it, the app is never told.
+        if cancel.is_cancelled() {
+            parts.hangup.hangup().await;
+            return self.dial_end(&ob, &id, Outcome::Cancelled);
+        }
         let source = crate::outbound::uri_host(&req.to)
             .and_then(|h| h.parse::<std::net::IpAddr>().ok())
             .map_or_else(|| ([0, 0, 0, 0], 0).into(), |ip| (ip, 0).into());
@@ -960,8 +965,14 @@ impl Engine {
             parts.hangup.hangup().await;
             return self.dial_end(&ob, &id, Outcome::AppDeclined);
         }
+        // A hang up or the drain during the app handshake (the call still shows as `dialing`):
+        // the service already tracks the call, so it hears the end, and the callee gets BYE.
+        if !ob.mark_answered(&id) {
+            self.svc.call_ended(&id, EndReason::Cancelled);
+            parts.hangup.hangup().await;
+            return self.dial_end(&ob, &id, Outcome::Cancelled);
+        }
         self.metrics.inc(Outcome::Answered.metric());
-        ob.set_state(&id, OutboundState::Answered);
         self.slots.begin_accept(&id);
         let gone = self.attach(id.clone(), Accepted::from(parts)).await;
         // The call lives on as a hosted call; when its slot is retired it is completed.

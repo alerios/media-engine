@@ -28,6 +28,12 @@ async fn start_app() -> (String, AppLog) {
 /// A call app that acks `session:new` with `verbs`.
 #[allow(clippy::result_large_err)]
 pub async fn start_app_with(verbs: Value) -> (String, AppLog) {
+    start_app_slow(verbs, std::time::Duration::ZERO).await
+}
+
+/// Like `start_app_with`, acking `delay` after `session:new` arrived.
+#[allow(clippy::result_large_err)]
+pub async fn start_app_slow(verbs: Value, delay: std::time::Duration) -> (String, AppLog) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let log: AppLog = Arc::default();
@@ -54,6 +60,7 @@ pub async fn start_app_with(verbs: Value) -> (String, AppLog) {
                     let Message::Text(t) = m else { continue };
                     let v: Value = serde_json::from_str(t.as_str()).unwrap();
                     if v["type"] == "session:new" {
+                        tokio::time::sleep(delay).await;
                         let ack = json!({"type":"ack","msgid":v["msgid"],"data":verbs2});
                         let _ = w.send(Message::text(ack.to_string())).await;
                     }
