@@ -175,5 +175,9 @@ NO_BUILD=1 E2E_SIP_PORT=15060 DECISION_PROFILE=gemini-default TTS_PROVIDER=cloud
   bash tests/e2e/run_voicejev_local.sh   # wraps tests/e2e/voicejev_call.sh; real vendor keys from voice-jev's .env
 ```
 
+Add `OUTBOUND_CLIPS="person_yes voicemail voicemail-after-ringtone screener"` to also place an outbound call per clip
+(`tests/e2e/voicejev_outbound_call.sh`: SIPp callee plays `tests/sipp/pcap/amd_<clip>_pcmu.pcap`, `POST /v1/calls` with
+`app: "outbound"`, expects `booked` / `voicemail_left` / `voicemail_left` / `screened` in voice-app's call log; a call takes up to ~40 s).
+
 Needs a voice-jev checkout (`VOICE_JEV_DIR`, default `../voice-jev`) with its own `.env` for the vendor keys.
 If `docker build` has no DNS, build the engine image with `--network host`, then use `NO_BUILD=1`.

@@ -12,12 +12,18 @@ export E2E_SIP_PORT="${E2E_SIP_PORT:-5060}"
 export SIP_BIND="127.0.0.1:${E2E_SIP_PORT}" SIP_ADVERTISE_IP=127.0.0.1
 export CALL_ENGINE_HEALTH=127.0.0.1:9001
 export RTP_PORT_MIN="${RTP_PORT_MIN:-20000}" RTP_PORT_MAX="${RTP_PORT_MAX:-20999}"
-export APP_ROUTES='{"*":"ws://127.0.0.1:8100/app"}'
+export APP_ROUTES='{"*":"ws://127.0.0.1:8100/app","outbound":"ws://127.0.0.1:8100/app"}'
 DECISION_PROFILE="${DECISION_PROFILE:-mock-default}"
 TTS_PROVIDER="${TTS_PROVIDER:-mock}"
 WORK="${E2E_WORK_DIR:-$(mktemp -d)}"; mkdir -p "$WORK"
 export VOICEAPP_CALLS_DIR="$WORK/calls"; mkdir -p "$VOICEAPP_CALLS_DIR"
 CLIPS="${CLIPS:-yes-book-it angry-wants-human}"
+# OUTBOUND_CLIPS (default empty): e.g. "person_yes voicemail voicemail-after-ringtone screener" also runs each outbound clip
+# (tests/e2e/voicejev_outbound_call.sh) after the inbound ones. Outbound pins its own engine settings and a per-run token.
+OUTBOUND_CLIPS="${OUTBOUND_CLIPS:-}"
+export OUTBOUND_TO_ALLOW=127.0.0.1 OUTBOUND_PROXY_URI="" OUTBOUND_MAX_CONCURRENT=100 OUTBOUND_CPS=10 CALLS_API_BIND=127.0.0.1:9080
+{ set +x; } 2>/dev/null
+CALLS_API_TOKEN="$(python3 -I -c 'import secrets;print(secrets.token_hex(24))')"; export CALLS_API_TOKEN
 COMPOSE=(docker compose -p media-engine-e2e -f deploy/compose/docker-compose.yml --profile e2e)
 STATUS=0; PIDS=()
 
@@ -34,7 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for p in 9001 8088 8100 "$E2E_SIP_PORT"; do
+for p in 9001 8088 8100 9080 "$E2E_SIP_PORT"; do
   if ss -H -tln "sport = :$p" | grep -q .; then echo "FAIL: TCP port $p is in use" >&2; STATUS=1; exit 1; fi
 done
 if ss -H -uln "sport = :${E2E_SIP_PORT}" | grep -q .; then echo "FAIL: UDP ${E2E_SIP_PORT} in use; set E2E_SIP_PORT" >&2; STATUS=1; exit 1; fi
@@ -67,5 +73,9 @@ waitfor http://127.0.0.1:9001/healthz "call-engine :9001" 60
 for clip in $CLIPS; do
   echo "=== clip $clip ==="
   bash tests/e2e/voicejev_call.sh "$clip" || STATUS=1
+done
+for clip in $OUTBOUND_CLIPS; do
+  echo "=== outbound clip $clip ==="
+  bash tests/e2e/voicejev_outbound_call.sh "$clip" || STATUS=1
 done
 [ "$STATUS" -eq 0 ] && echo "ALL VOICEJEV CLIPS PASS"
