@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// Per-run test token for the rig's Calls API (loopback only, never a real secret).
+const OUTBOUND_API_TOKEN: &str = "sipp-outbound-test-token";
+
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn enabled() -> bool {
@@ -41,6 +44,8 @@ struct Rig {
     /// The anchor, when the rig runs with media anchoring.
     anchor: Option<Anchor>,
     events: mpsc::UnboundedReceiver<Event>,
+    /// The Calls API address, when the rig runs with outbound calling (direct mode).
+    api: Option<std::net::SocketAddr>,
     stop: CancellationToken,
     serve: tokio::task::JoinHandle<call_engine::engine::Served>,
 }
@@ -62,7 +67,15 @@ impl Rig {
         silent_app: bool,
         rtp_timeout_secs: u64,
     ) -> Rig {
-        Self::start_full(idx, session_expires, silent_app, rtp_timeout_secs, None).await
+        Self::start_full(
+            idx,
+            session_expires,
+            silent_app,
+            rtp_timeout_secs,
+            None,
+            false,
+        )
+        .await
     }
 
     /// An engine with media anchoring on: leg C goes to `sip:127.0.0.1:{router_port}`.
@@ -73,6 +86,21 @@ impl Rig {
             false,
             DEFAULT_RTP_TIMEOUT,
             Some(router_port),
+            false,
+        )
+        .await
+    }
+
+    /// An engine with outbound calling in direct mode (`OUTBOUND_TO_ALLOW=127.0.0.1`) and the
+    /// Calls API (token [`OUTBOUND_API_TOKEN`]) on a free loopback port.
+    async fn start_outbound(idx: u16) -> Rig {
+        Self::start_full(
+            idx,
+            DEFAULT_SESSION_EXPIRES,
+            false,
+            DEFAULT_RTP_TIMEOUT,
+            None,
+            true,
         )
         .await
     }
@@ -83,6 +111,7 @@ impl Rig {
         silent_app: bool,
         rtp_timeout_secs: u64,
         router_port: Option<u16>,
+        outbound: bool,
     ) -> Rig {
         let base: u16 = std::env::var("E2E_SIP_PORT")
             .ok()
@@ -146,6 +175,25 @@ impl Rig {
                 .with_anchor(anchor, ah::TrustedSources(vec!["127.0.0.1".to_string()]))
                 .with_forks(door);
         }
+        let mut api_addr = None;
+        if outbound {
+            let ocfg = call_engine::outbound::OutboundConfig::from_lookup(&|k| {
+                (k == "OUTBOUND_TO_ALLOW").then(|| "127.0.0.1".to_string())
+            })
+            .expect("outbound config")
+            .expect("outbound on");
+            engine = engine.with_outbound(ocfg, voip.clone());
+            let api = call_engine::calls_api::CallsApi::new(
+                engine.directory(),
+                call_engine::forks::ForkTable::default(),
+                OUTBOUND_API_TOKEN,
+            )
+            .expect("token set")
+            .with_outbound(Arc::new(engine.clone()), HeaderNames::default());
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            api_addr = Some(l.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(l, api.router()).await.unwrap() });
+        }
         let stop = CancellationToken::new();
         let (e, s) = (engine.clone(), stop.clone());
         let serve = tokio::spawn(async move {
@@ -163,6 +211,7 @@ impl Rig {
             metrics,
             anchor: anchor_ref,
             events,
+            api: api_addr,
             stop,
             serve,
         }
@@ -1490,5 +1539,128 @@ async fn sipp_fork_dialin() {
     eprintln!("fork target RTP packets: caller={n1} handler={n2}");
     assert!(n1 >= 100, "caller stream RTP packets: {n1}");
     assert!(n2 >= 100, "handler stream RTP packets: {n2}");
+    rig.finish().await;
+}
+
+// ---------------------------------------------------------------- outbound calls
+
+/// A scenario with `@PCAP@` replaced by `pcap`, written next to the originals (inside the mounted
+/// `tests/sipp` tree, so the container reads it). Removed on drop.
+struct TempScenario {
+    name: String,
+    path: std::path::PathBuf,
+}
+
+impl TempScenario {
+    fn new(template: &str, pcap: &str) -> TempScenario {
+        let dir =
+            std::path::PathBuf::from(format!("{}/../../tests/sipp", env!("CARGO_MANIFEST_DIR")));
+        let text = std::fs::read_to_string(dir.join(format!("{template}.xml")))
+            .unwrap_or_else(|e| panic!("scenario {template}.xml: {e}"));
+        let name = format!("tmp_{}_{template}", std::process::id());
+        let path = dir.join(format!("{name}.xml"));
+        std::fs::write(&path, text.replace("@PCAP@", pcap)).unwrap();
+        TempScenario { name, path }
+    }
+}
+
+impl Drop for TempScenario {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// `METHOD path` on the Calls API with the test bearer token (and an optional JSON body):
+/// (status, body).
+async fn api_call(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = body.unwrap_or("");
+    s.write_all(
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {OUTBOUND_API_TOKEN}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut buf = String::new();
+    tokio::time::timeout(Duration::from_secs(10), s.read_to_string(&mut buf))
+        .await
+        .expect("api response in time")
+        .unwrap();
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let body = buf.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    (status, body)
+}
+
+/// The engine dials a SIPp callee (180, 200 after 1 s, a tone), hosts the call on the in-test app
+/// (`session:new` with direction `outbound`), plays the app's audio and ends it on request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn outbound_call_to_sipp_uas() {
+    if !enabled() {
+        return;
+    }
+    let _g = SERIAL.lock().await;
+    let mut rig = Rig::start_outbound(18).await;
+    let api = rig.api.expect("calls api");
+    let scenario = TempScenario::new("uas_play", "pcap/tone_1khz_pcmu.pcap");
+    let callee = rig.sipp_uas(&scenario.name, 15195, &[]);
+    tokio::time::sleep(Duration::from_millis(2500)).await; // let SIPp start listening
+    let (st, body) = api_call(
+        api,
+        "POST",
+        "/v1/calls",
+        Some(r#"{"to":"sip:callee@127.0.0.1:15195","app":"*"}"#),
+    )
+    .await;
+    assert_eq!(st, 201, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["state"], "dialing");
+    let call_id = v["callId"].as_str().expect("callId").to_string();
+
+    // the app is told about the call, as outbound
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let session = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, rig.events.recv()).await {
+            Ok(Some(Event::SessionNew(d))) => break d,
+            Ok(Some(_)) => {}
+            _ => panic!("no session:new for the outbound call"),
+        }
+    };
+    assert_eq!(session["direction"], "outbound", "{session}");
+
+    // let audio flow for a moment, then check state and end the call from the API
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (st, body) = api_call(api, "GET", &format!("/v1/calls/{call_id}"), None).await;
+    assert_eq!(st, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["direction"], "outbound", "{body}");
+    assert!(
+        rig.counter("rtp_packets_out_total") > 0,
+        "audio to the callee"
+    );
+    assert_eq!(rig.counter("outbound_calls_total{outcome=\"answered\"}"), 1);
+    let (st, body) = api_call(api, "DELETE", &format!("/v1/calls/{call_id}"), None).await;
+    assert!(st == 200 || st == 204, "hangup: {st} {body}");
+
+    let (ok, out) = callee.await.unwrap();
+    assert!(
+        ok,
+        "SIPp callee (INVITE, answered, BYE from the engine): {out}"
+    );
     rig.finish().await;
 }
