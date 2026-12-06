@@ -31,7 +31,10 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
   baresip is NOT installed (needs sudo/apt); use sipp or another softphone for manual calls.
 - `cp .env.example .env` (gitignored). `.env` holds only engine settings: `SIP_BIND`, `SIP_ADVERTISE_IP`,
   `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
-  `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below). An invalid `APP_ROUTES` makes the engine refuse to start.
+  `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
+  (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
+  on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused). An invalid `APP_ROUTES`
+  or outbound value makes the engine refuse to start.
 
 ## Commands (all must pass; CI runs the same)
 
@@ -69,8 +72,8 @@ cargo deny check
 - Shutdown: SIGTERM drains for at most 10 s in total (compose `stop_grace_period: 15s`): new INVITEs and setups still
   waiting on the app get 503 (never 487, so the SBC fails them over), active calls get BYE. Hosted calls, anchored calls
   and fork legs drain concurrently inside the same 10 s: an anchor B still setting up C gets 503 and C is cancelled,
-  live anchored calls get BYE on B and C, fork targets get BYE, and those BYEs are awaited until the 10 s run out. If the
-  SIP stack stops by itself, active calls are hung up and the process exits non-zero.
+  live anchored calls get BYE on B and C, fork targets get BYE, outbound attempts still dialing are cancelled (CANCEL to
+  the callee), and those BYEs are awaited until the 10 s run out. If the SIP stack stops by itself, active calls are hung up and the process exits non-zero.
 - Audio: 20 ms packets, PCMU=0, PCMA=8, telephone-event 101 (rvoip hard-codes it: the SBC must normalise to PT 101), legs 8 kHz, stream rate from the action's `sampleRate` (16000 for voice-jev); playout buffer max 2 s, drop oldest.
 - Allocations (as measured, ADR 0002): rvoip's `AudioFrame` carries a `Vec<i16>`, so there is at least one heap allocation
   per 20 ms frame in each direction. Our bridge additionally boxes a future per poll and allocates a silence `Vec` per
@@ -114,7 +117,12 @@ names are configurable (`SIP_HDR_*`); see `docs/api/sip-headers.md` for the full
   every m-line `recvonly` 488, anchor id anchored live here 404, fork id on the call's allowlist 403, source = the entry's
   `expected_source` 403, 5 attaches per minute per anchored call 429, `jti` unused 401. `dual` = two `sendonly` streams
   labelled `caller` (from B) and `handler` (to the caller, from C); `mono` = one mixed stream.
-- Calls API: REST under `/v1/calls` (lookup by `?anchorId=`, hangup, forks), bearer-authenticated; documented in
+- Calls API: REST under `/v1/calls` (lookup by `?anchorId=`, hangup, forks, and `POST /v1/calls` to place an outbound call:
+  `{to, from?, app, timeoutSecs?, headers?}` -> 201 `{callId, state:"dialing"}`; direct mode sends the INVITE to the `to` host
+  (must be in `OUTBOUND_TO_ALLOW`), proxy mode sends it to `sip:<user of to>@<proxy host:port>` (`OUTBOUND_PROXY_URI`; the
+  `to` host is not used, destination filtering is the proxy's/SBC's job; `OUTBOUND_TO_ALLOW` with a proxy is a startup
+  error); `session:new` `direction` is `outbound` and its `call_id` is the `callId`;
+  `tests/e2e/outbound_call.sh` is the end to end), bearer-authenticated; documented in
   `docs/api/openapi.json` and served with Swagger UI on the health port.
 - If UDP 5060 is taken on your machine, set `E2E_SIP_PORT` (for example `E2E_SIP_PORT=15060`).
 - rvoip is pinned to the fork `alerios/rvoip` (`[patch.crates-io]`, one `rev` for all 16 crates; `deny.toml` allows that
@@ -169,6 +177,13 @@ token are generated per run and never printed. Needs the SIPp image (built unles
 NO_BUILD=1 E2E_SIP_PORT=15060 DECISION_PROFILE=gemini-default TTS_PROVIDER=cloudflare \
   bash tests/e2e/run_voicejev_local.sh   # wraps tests/e2e/voicejev_call.sh; real vendor keys from voice-jev's .env
 ```
+
+Add `OUTBOUND_CLIPS="person_yes voicemail voicemail-after-ringtone screener"` to also place an outbound call per clip
+(`tests/e2e/voicejev_outbound_call.sh`: SIPp callee plays `tests/sipp/pcap/amd_<clip>_pcmu.pcap`, `POST /v1/calls` with
+`app: "outbound"`, expects `booked` / `voicemail_left` / `voicemail_left` / `screened` in voice-app's call log; a call takes up to ~40 s).
+The runner then also enables the Calls API with a per-run token (TCP 9080 must be free) and the callee listens on UDP 15197 (`UAS_PORT`);
+needs `jq` and `bc`. Known model miss: `voicemail` ends `unknown_answer` with gemini-default (`who` other 0.57 / machine 0.33, below the 0.6
+threshold), so that line FAILs there; it is not a regression.
 
 Needs a voice-jev checkout (`VOICE_JEV_DIR`, default `../voice-jev`) with its own `.env` for the vendor keys.
 If `docker build` has no DNS, build the engine image with `--network host`, then use `NO_BUILD=1`.

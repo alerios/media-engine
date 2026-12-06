@@ -6,7 +6,7 @@
 use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
 use call_engine::engine::{Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe};
 use engine_calls::routes::Routes;
-use engine_calls::service::{Config, EndReason, NewCall};
+use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -22,6 +22,18 @@ pub type AppLog = Arc<Mutex<Vec<Value>>>;
 /// A call app that acks `session:new` with `[answer, pause 60]`.
 #[allow(clippy::result_large_err)]
 async fn start_app() -> (String, AppLog) {
+    start_app_with(json!([{"verb":"answer"},{"verb":"pause","length":60}])).await
+}
+
+/// A call app that acks `session:new` with `verbs`.
+#[allow(clippy::result_large_err)]
+pub async fn start_app_with(verbs: Value) -> (String, AppLog) {
+    start_app_slow(verbs, std::time::Duration::ZERO).await
+}
+
+/// Like `start_app_with`, acking `delay` after `session:new` arrived.
+#[allow(clippy::result_large_err)]
+pub async fn start_app_slow(verbs: Value, delay: std::time::Duration) -> (String, AppLog) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let log: AppLog = Arc::default();
@@ -30,6 +42,7 @@ async fn start_app() -> (String, AppLog) {
         loop {
             let Ok((s, _)) = l.accept().await else { return };
             let log = log2.clone();
+            let verbs2 = verbs.clone();
             tokio::spawn(async move {
                 let cb = |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                           mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
@@ -47,9 +60,8 @@ async fn start_app() -> (String, AppLog) {
                     let Message::Text(t) = m else { continue };
                     let v: Value = serde_json::from_str(t.as_str()).unwrap();
                     if v["type"] == "session:new" {
-                        let ack = json!({"type":"ack","msgid":v["msgid"],"data":[
-                            {"verb":"answer"},{"verb":"pause","length":60}
-                        ]});
+                        tokio::time::sleep(delay).await;
+                        let ack = json!({"type":"ack","msgid":v["msgid"],"data":verbs2});
                         let _ = w.send(Message::text(ack.to_string())).await;
                     }
                     log.lock().unwrap().push(v);
@@ -157,6 +169,7 @@ impl CallSource for FakeVoip {
 
 /// A hosted-only engine (no anchoring) fed by fake INVITEs.
 pub struct Hosted {
+    pub metrics: Arc<Metrics>,
     pub engine: Engine,
     pub app: AppLog,
     invites: mpsc::UnboundedSender<Box<dyn Incoming>>,
@@ -170,16 +183,27 @@ impl Hosted {
     /// Like `new`, with `tweak` applied to the engine (e.g. `with_anchor`).
     pub async fn build(tweak: impl FnOnce(Engine) -> Engine) -> Hosted {
         let (url, app) = start_app().await;
+        Self::build_on(url, app, tweak).await
+    }
+
+    /// Like `build`, over an already started app (see `start_app_with`).
+    pub async fn build_on(
+        url: String,
+        app: AppLog,
+        tweak: impl FnOnce(Engine) -> Engine,
+    ) -> Hosted {
         let cfg = Config {
             routes: Routes::with_default(&url),
             ..Config::default()
         };
-        let engine = tweak(Engine::new(cfg, Arc::new(Metrics::default())).with_media_watch(None));
+        let metrics = Arc::new(Metrics::default());
+        let engine = tweak(Engine::new(cfg, metrics.clone()).with_media_watch(None));
         let (invites, rx) = mpsc::unbounded_channel();
         let e2 = engine.clone();
         let src = Arc::new(FakeVoip(tokio::sync::Mutex::new(rx)));
         tokio::spawn(async move { e2.run(src).await });
         Hosted {
+            metrics,
             engine,
             app,
             invites,
@@ -206,6 +230,8 @@ impl Hosted {
                 request_uri: String::new(),
                 headers: vec![("Call-ID".into(), call_id.into())],
                 source: "192.0.2.10:5060".parse().unwrap(),
+                direction: Direction::Inbound,
+                route_key: None,
             },
             probe: probe.clone(),
             _cancel_tx: cancel_tx,
@@ -222,6 +248,13 @@ impl Hosted {
         };
         self.invites.send(Box::new(inc)).ok().unwrap();
         probe
+    }
+
+    pub fn counter(&self, name: &str) -> u64 {
+        self.metrics
+            .counters
+            .get(name)
+            .map_or(0, |c| c.load(Ordering::Relaxed))
     }
 
     /// `call:status` messages with `call_status == status` the app received for `call_id`.

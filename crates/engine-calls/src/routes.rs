@@ -80,6 +80,11 @@ impl Routes {
         self.resolve(to)
     }
 
+    /// The application URL registered under exactly `key` (`"*"` included); no wildcard fallback.
+    pub fn get_key(&self, key: &str) -> Option<&str> {
+        self.map.get(key).map(String::as_str)
+    }
+
     /// The application URL for a SIP `to` value, falling back to `"*"`.
     pub fn resolve(&self, to: &str) -> Option<&str> {
         let user = user_part(to);
@@ -137,6 +142,13 @@ pub fn user_part(to: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn get_key_exact_only() {
+        let r = Routes::from_json(r#"{"*":"ws://any"}"#).unwrap();
+        assert_eq!(r.get_key("*"), Some("ws://any"));
+        assert_eq!(r.get_key("1234"), None);
+    }
 
     #[test]
     fn request_uri_user_wins_then_to_then_wildcard() {

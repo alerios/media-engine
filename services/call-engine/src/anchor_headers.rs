@@ -280,6 +280,18 @@ pub fn strip_secret_headers(
         .collect()
 }
 
+/// Is `spec` a well-formed address or IPv4/IPv6 CIDR (what [`source_matches`] understands)?
+pub fn source_spec_valid(spec: &str) -> bool {
+    match spec.split_once('/') {
+        None => spec.parse::<IpAddr>().is_ok(),
+        Some((net, len)) => match (net.parse::<IpAddr>(), len.parse::<u32>()) {
+            (Ok(IpAddr::V4(_)), Ok(l)) => l <= 32,
+            (Ok(IpAddr::V6(_)), Ok(l)) => l <= 128,
+            _ => false,
+        },
+    }
+}
+
 /// Does `ip` match `spec`, an address or an IPv4/IPv6 CIDR? An unparseable spec matches nothing.
 pub fn source_matches(spec: &str, ip: IpAddr) -> bool {
     let Some((net, len)) = spec.split_once('/') else {

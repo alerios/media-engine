@@ -41,6 +41,8 @@ impl Config {
 pub enum Event {
     /// `data` of a `call:status` message.
     Status(Value),
+    /// `data` of a `session:new` message (the call's direction, SIP info, ...).
+    SessionNew(Value),
     /// A DTMF text frame on the media socket (the digit).
     Dtmf(String),
 }
@@ -112,6 +114,11 @@ async fn app_socket(mut socket: WebSocket, cfg: Config, events: Option<Events>) 
                     .map(|h| h.keys().map(String::as_str).collect())
                     .unwrap_or_default();
                 tracing::info!(header_names = %names.join(","), "session:new");
+                if let Some(ev) = &events {
+                    let _ = ev.send(Event::SessionNew(
+                        v.get("data").cloned().unwrap_or(Value::Null),
+                    ));
+                }
                 json!([listen_action(&cfg)])
             }
             Some("verb:hook") => json!([{"verb": "hangup"}]),

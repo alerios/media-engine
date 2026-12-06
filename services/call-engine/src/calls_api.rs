@@ -7,20 +7,23 @@
 //! | Route | Responses |
 //! |---|---|
 //! | `GET /v1/calls[?anchorId=]` | 200 `[Call]` (the filter keeps anchored calls with that anchor id) |
+//! | `POST /v1/calls` | 201 `{callId, state}` (outbound call placed), 400, 403, 404, 429, 503 |
 //! | `GET /v1/calls/{callId}` | 200 `Call`, 404 |
 //! | `DELETE /v1/calls/{callId}` | 204 (BYE on every leg, forks closed), 404 |
 //! | `GET /v1/calls/{callId}/forks` | 200 `[Fork]`, 404 |
 //! | `POST /v1/calls/{callId}/forks` | 201 `Fork` (WebSocket push fork, see [`crate::ws_fork`]), 400, 403, 404, 409, 429 |
 //! | `DELETE /v1/calls/{callId}/forks/{forkId}` | 204 (BYE to the SIP fork target, close 1000 to a WebSocket one), 404 |
 //!
-//! `Call` is `{callId, kind: "hosted"|"anchored", anchorId?, since, legs: [{leg, role, state}],
+//! `Call` is `{callId, kind: "hosted"|"anchored", direction: "inbound"|"outbound", state, anchorId?, since, legs: [{leg, role, state}],
 //! forks: [Fork]}`; `Fork` is `{forkId, kind: "sip"|"websocket", state, since, target?}`.
 //! Errors are `{"error": "<code>", "detail": "<text>"}`, also for unknown paths (404
 //! `not_found`), wrong methods (405 `method_not_allowed`) and undecodable path segments (400
 //! `invalid_request`), always after the token check. Times are RFC 3339 UTC.
 
+use crate::anchor_headers::{HeaderNames, StripPrefixes};
 use crate::directory::{CallDirectory, CallInfo, CallKind};
 use crate::forks::{ForkKind, ForkState, ForkTable};
+use crate::outbound::{OutboundDialer, OutboundRequest, PlaceError};
 use crate::ws_fork::{self, UrlAllowlist, WsForkRequest};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection};
@@ -35,7 +38,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 /// Default bind address.
@@ -48,10 +51,18 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9080";
 #[schema(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct Call {
-    /// The call's SIP Call-ID. For hosted calls, the `call_id` the call app receives in
-    /// `session:new`. Percent-encode it when used in a path.
+    /// The call id. Inbound: the call's SIP Call-ID (for hosted calls, the `call_id` the call
+    /// app receives in `session:new`). Outbound: the engine-minted id returned as `callId` by
+    /// `POST /v1/calls`, also the app's `call_id`. Percent-encode it when used in a path.
     call_id: String,
     kind: CallKindDoc,
+    /// `inbound` or `outbound` (placed with `POST /v1/calls`).
+    #[schema(example = "inbound")]
+    direction: String,
+    /// `dialing`, `answered`, `completed` or `failed`. The last two are for finished outbound
+    /// calls, kept for a while. Hosted inbound and anchored calls are `answered`.
+    #[schema(example = "answered")]
+    state: String,
     /// Anchored calls only.
     #[schema(required = false)]
     anchor_id: Option<String>,
@@ -137,12 +148,50 @@ pub enum ForkStateDoc {
     Failed,
 }
 
+/// Body of `POST /v1/calls`.
+#[derive(utoipa::ToSchema)]
+#[schema(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct CreateCall {
+    /// The callee, a `sip:` URI without a `?headers` part. Direct mode (`OUTBOUND_TO_ALLOW`): the
+    /// INVITE goes to the `to` host, which must be in `OUTBOUND_TO_ALLOW` (403 otherwise). Proxy
+    /// mode (`OUTBOUND_PROXY_URI`): the INVITE goes to `sip:<user of to>@<proxy host:port>`; the
+    /// `to` host is not used and destination filtering is the proxy's or SBC's job.
+    #[schema(example = "sip:+15551234567@carrier.example.com")]
+    to: String,
+    /// The caller identity the app sees as `from`.
+    #[schema(required = false, example = "+15557654321")]
+    from: Option<String>,
+    /// An `APP_ROUTES` key: the application that runs the call once it is answered.
+    #[schema(example = "main")]
+    app: String,
+    /// How long the callee may take to answer, 1 to 120 (default 30).
+    #[schema(required = false, minimum = 1, maximum = 120, default = 30)]
+    timeout_secs: Option<u32>,
+    /// Extra INVITE headers: names start with `X-`, at most 10, values at most 256 bytes. The
+    /// engine's own anchor, fork, fork-auth and handover headers are refused.
+    #[schema(required = false)]
+    headers: Option<HashMap<String, String>>,
+}
+
+/// Answer of `POST /v1/calls`.
+#[derive(utoipa::ToSchema)]
+#[schema(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct CreatedCall {
+    /// The new call's id: use it with `GET`/`DELETE /v1/calls/{callId}`.
+    call_id: String,
+    #[schema(example = "dialing")]
+    state: String,
+}
+
 /// The error body of every non-2xx response.
 #[derive(utoipa::ToSchema)]
 #[allow(dead_code)]
 pub struct Error {
     /// `unauthorized`, `not_found`, `method_not_allowed`, `invalid_request`, `url_not_allowed`,
-    /// `fork_unsupported` or `too_many_forks`.
+    /// `fork_unsupported`, `too_many_forks`, `outbound_disabled`, `unknown_app`, `draining`,
+    /// `to_not_allowed`, `too_many_calls` or `rate_limited`.
     error: String,
     detail: String,
 }
@@ -204,8 +253,8 @@ impl utoipa::Modify for Bearer {
         version = "1",
         description = "Active calls, hangup and media forks. Every `/v1` route needs `Authorization: Bearer <CALLS_API_TOKEN>`; the API is on only when `CALLS_API_TOKEN` is set (default bind 127.0.0.1:9080). `/healthz` and `/metrics` are on the health port (default 9001); this document and its UI are served there too, unauthenticated. Any route answers 405 `method_not_allowed` for a method it does not support, and 404 `not_found` for an unknown path, after the token check."
     ),
-    paths(list_calls, get_call, delete_call, list_forks, start_fork, delete_fork, healthz_doc, metrics_doc),
-    components(schemas(Call, Leg, Fork, Error, WsForkRequest)),
+    paths(list_calls, create_call, get_call, delete_call, list_forks, start_fork, delete_fork, healthz_doc, metrics_doc),
+    components(schemas(Call, Leg, Fork, Error, WsForkRequest, CreateCall, CreatedCall)),
     modifiers(&Bearer)
 )]
 struct ApiDoc;
@@ -231,6 +280,10 @@ pub struct CallsApi {
     /// WebSocket fork targets allowed (`FORK_URL_ALLOWLIST`); empty refuses every one.
     fork_urls: Arc<UrlAllowlist>,
     metrics: Arc<Metrics>,
+    /// Outbound calling (`POST /v1/calls`): the dialer and the header names callers may not use.
+    outbound: Option<(Arc<dyn OutboundDialer>, Arc<HeaderNames>)>,
+    /// Header-name prefixes callers of `POST /v1/calls` may not use (`UNTRUSTED_STRIP_PREFIXES`).
+    strip: Arc<StripPrefixes>,
 }
 
 /// Recommended minimum length of `CALLS_API_TOKEN` in bytes; shorter tokens get a start-up warning.
@@ -269,6 +322,8 @@ impl CallsApi {
             token: Arc::new(token.as_bytes().to_vec()),
             fork_urls: Arc::new(UrlAllowlist::default()),
             metrics: Arc::new(Metrics::default()),
+            outbound: None,
+            strip: Arc::new(StripPrefixes::default()),
         })
     }
 
@@ -281,9 +336,25 @@ impl CallsApi {
         self
     }
 
+    /// Outbound calling: without this `POST /v1/calls` answers 404 `outbound_disabled`.
+    /// `headers` are the engine's configured SIP header names; callers may not set them.
+    pub fn with_outbound(mut self, dialer: Arc<dyn OutboundDialer>, headers: HeaderNames) -> Self {
+        self.outbound = Some((dialer, Arc::new(headers)));
+        self
+    }
+
+    /// The header-name prefixes `POST /v1/calls` refuses (default: the engine's defaults).
+    pub fn with_strip_prefixes(mut self, strip: StripPrefixes) -> Self {
+        self.strip = Arc::new(strip);
+        self
+    }
+
     pub fn router(self) -> Router {
         Router::new()
-            .route("/v1/calls", get(list_calls))
+            .route(
+                "/v1/calls",
+                get(list_calls).merge(post(create_call).layer(DefaultBodyLimit::max(MAX_BODY))),
+            )
             .route("/v1/calls/{call_id}", get(get_call).delete(delete_call))
             .route(
                 "/v1/calls/{call_id}/forks",
@@ -327,6 +398,8 @@ impl CallsApi {
         let mut v = json!({
             "callId": c.call_id,
             "kind": c.kind.as_str(),
+            "direction": c.direction,
+            "state": c.state,
             "since": rfc3339(c.since),
             "legs": c.legs.iter().map(|l| json!({
                 "leg": l.leg,
@@ -442,12 +515,226 @@ async fn list_calls(
     Json(Value::Array(calls)).into_response()
 }
 
+/// Place an outbound call.
+#[utoipa::path(
+    post,
+    path = "/v1/calls",
+    tag = "calls",
+    request_body(content = CreateCall, description = "The callee, the app and options. Unknown fields are refused. The body is at most 16 KiB."),
+    description = "Starts dialing `to` and returns at once with the call id (`state` `dialing`). When the callee answers, the engine opens the app session for `app` (`direction` `outbound` in `session:new`). Poll `GET /v1/calls/{callId}` for the state, or hang up with `DELETE`. Outbound is on when `OUTBOUND_PROXY_URI` (proxy mode) or `OUTBOUND_TO_ALLOW` (direct mode) is set; the two are exclusive.",
+    responses(
+        (status = 201, description = "Dialing started.", body = CreatedCall),
+        (status = 400, description = "Bad body, header or timeout (`invalid_request`), or `app` is not an `APP_ROUTES` key (`unknown_app`).", body = Error),
+        (status = 401, description = "Missing or wrong bearer token.", body = Error),
+        (status = 403, description = "`to` is not allowed by `OUTBOUND_TO_ALLOW` (`to_not_allowed`).", body = Error),
+        (status = 404, description = "Outbound calling is off (`outbound_disabled`).", body = Error),
+        (status = 429, description = "`OUTBOUND_MAX_CONCURRENT` reached (`too_many_calls`) or `OUTBOUND_CPS` exceeded (`rate_limited`).", body = Error),
+        (status = 503, description = "The engine is shutting down (`draining`).", body = Error),
+    ),
+    security(("bearer" = []))
+)]
+async fn create_call(State(api): State<CallsApi>, body: Result<Bytes, BytesRejection>) -> Response {
+    let Some((dialer, names)) = &api.outbound else {
+        return error(
+            StatusCode::NOT_FOUND,
+            "outbound_disabled",
+            "outbound calling is not enabled",
+        );
+    };
+    let Ok(body) = body else {
+        return invalid("the body could not be read (at most 16 KiB)");
+    };
+    let req = match parse_create(&body, names, &api.strip) {
+        Ok(r) => r,
+        Err(d) => return invalid(&d),
+    };
+    if !dialer.knows_app(&req.app) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "unknown_app",
+            "app is not an APP_ROUTES key",
+        );
+    }
+    match dialer.place(req) {
+        Ok(id) => (
+            StatusCode::CREATED,
+            Json(json!({"callId": id, "state": "dialing"})),
+        )
+            .into_response(),
+        Err(e) => place_error(e),
+    }
+}
+
+fn invalid(detail: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, "invalid_request", detail)
+}
+
+fn place_error(e: PlaceError) -> Response {
+    match e {
+        PlaceError::Disabled => error(
+            StatusCode::NOT_FOUND,
+            "outbound_disabled",
+            "outbound calling is not enabled",
+        ),
+        PlaceError::Draining => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "draining",
+            "the engine is shutting down",
+        ),
+        PlaceError::NotAllowed => error(
+            StatusCode::FORBIDDEN,
+            "to_not_allowed",
+            "the callee is not allowed by OUTBOUND_TO_ALLOW",
+        ),
+        PlaceError::TooMany => error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_calls",
+            "OUTBOUND_MAX_CONCURRENT reached",
+        ),
+        PlaceError::RateLimited => error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "OUTBOUND_CPS exceeded",
+        ),
+        PlaceError::Invalid(d) => invalid(&d),
+    }
+}
+
+const MAX_URI: usize = 256;
+const MAX_HEADERS: usize = 10;
+const MAX_HEADER_VALUE: usize = 256;
+
+/// The request body as an [`OutboundRequest`]. Errors are the `detail` text (never the header
+/// values).
+fn parse_create(
+    body: &[u8],
+    names: &HeaderNames,
+    strip: &StripPrefixes,
+) -> Result<OutboundRequest, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| "body is not valid JSON")?;
+    let o = v.as_object().ok_or("body must be a JSON object")?;
+    if let Some(k) = o
+        .keys()
+        .find(|k| !["to", "from", "app", "timeoutSecs", "headers"].contains(&k.as_str()))
+    {
+        return Err(format!("unknown field `{k}`"));
+    }
+    let text = |k: &str| -> Result<Option<String>, String> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+            _ => Err(format!("`{k}` must be a non-empty string")),
+        }
+    };
+    let to = text("to")?.ok_or("`to` is required")?;
+    if to.len() > MAX_URI
+        || to
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+    {
+        return Err("`to` is too long or has spaces, control characters, `<`, `>` or `\"`".into());
+    }
+    if !to.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("sip:")) {
+        return Err("`to` must be a sip: URI".into());
+    }
+    if to.contains('?') {
+        return Err("`to` must not have a `?headers` part; use `headers`".into());
+    }
+    let app = text("app")?.ok_or("`app` is required")?;
+    let from = text("from")?;
+    if from
+        .as_ref()
+        .is_some_and(|f| f.len() > MAX_URI || f.chars().any(char::is_control))
+    {
+        return Err("`from` is too long or has control characters".into());
+    }
+    let timeout = match o.get("timeoutSecs") {
+        None | Some(Value::Null) => OutboundRequest::DEFAULT_TIMEOUT,
+        Some(t) => match t.as_u64() {
+            Some(n) if (1..=OutboundRequest::MAX_TIMEOUT.as_secs()).contains(&n) => {
+                Duration::from_secs(n)
+            }
+            _ => return Err("`timeoutSecs` must be an integer from 1 to 120".into()),
+        },
+    };
+    let headers = match o.get("headers") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Object(m)) => check_headers(m, names, strip)?,
+        _ => return Err("`headers` must be an object of strings".into()),
+    };
+    Ok(OutboundRequest {
+        to,
+        from,
+        app,
+        timeout,
+        headers,
+    })
+}
+
+/// Caller headers: `X-` names only, never the engine's own, bounded in count and size.
+fn check_headers(
+    m: &serde_json::Map<String, Value>,
+    n: &HeaderNames,
+    strip: &StripPrefixes,
+) -> Result<Vec<(String, String)>, String> {
+    if m.len() > MAX_HEADERS {
+        return Err(format!("at most {MAX_HEADERS} headers"));
+    }
+    let reserved = [
+        &n.anchor_id,
+        &n.anchor_return,
+        &n.fork_allow,
+        &n.fork_auth,
+        &n.fork_id,
+        &n.fork_type,
+        &n.fork_streams,
+        &n.handover_seq,
+        &n.handover_id,
+        &n.handover_node,
+    ];
+    let mut out = Vec::with_capacity(m.len());
+    for (k, v) in m {
+        let token = k
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-.!%*_+`'~".contains(&b));
+        let x = k.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-")) && k.len() > 2;
+        if !token || !x {
+            return Err("header names must be tokens starting with `X-`".into());
+        }
+        let lk = k.to_ascii_lowercase();
+        if reserved.iter().any(|r| r.eq_ignore_ascii_case(k))
+            || strip
+                .0
+                .iter()
+                .any(|p| lk.starts_with(&p.to_ascii_lowercase()))
+        {
+            return Err(format!("header `{k}` is reserved by the engine"));
+        }
+        let Value::String(v) = v else {
+            return Err(format!("header `{k}` must be a string"));
+        };
+        if v.len() > MAX_HEADER_VALUE || v.chars().any(char::is_control) {
+            return Err(format!(
+                "header `{k}` value is too long or has control characters"
+            ));
+        }
+        if out
+            .iter()
+            .any(|(o, _): &(String, String)| o.eq_ignore_ascii_case(k))
+        {
+            return Err(format!("header `{k}` is given twice"));
+        }
+        out.push((k.clone(), v.clone()));
+    }
+    Ok(out)
+}
+
 /// One call.
 #[utoipa::path(
     get,
     path = "/v1/calls/{callId}",
     tag = "calls",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     responses(
         (status = 200, description = "The call.", body = Call),
         (status = 400, description = "The path segment could not be decoded (`invalid_request`).", body = Error),
@@ -475,7 +762,7 @@ async fn get_call(
     delete,
     path = "/v1/calls/{callId}",
     tag = "calls",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     responses(
         (status = 204, description = "BYE sent on every leg; the call's forks are closed."),
         (status = 400, description = "The path segment could not be decoded (`invalid_request`).", body = Error),
@@ -504,7 +791,7 @@ async fn delete_call(
     get,
     path = "/v1/calls/{callId}/forks",
     tag = "forks",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     responses(
         (status = 200, description = "The call's forks (a hosted call has none).", body = Vec<Fork>),
         (status = 400, description = "The path segment could not be decoded (`invalid_request`).", body = Error),
@@ -533,7 +820,7 @@ async fn list_forks(
     path = "/v1/calls/{callId}/forks/{forkId}",
     tag = "forks",
     params(
-        ("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`."),
+        ("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`."),
         ("forkId" = String, Path, description = "The fork's id, as returned when it was listed or started."),
     ),
     responses(
@@ -573,7 +860,7 @@ async fn delete_fork(
     post,
     path = "/v1/calls/{callId}/forks",
     tag = "forks",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     request_body(content = WsForkRequest, description = "The fork target. Unknown fields are refused. The body is at most 16 KiB."),
     description = "The engine connects to `url` and pushes the call's audio one way: first a text frame of JSON metadata `{callId, forkId, anchorId, streams, sampleRate, encoding: \"L16\", channels, metadata}`, then binary frames of L16 little-endian PCM, 20 ms each. `mono` mixes caller and handler; `dual` interleaves two channels (channel 0 the caller side, channel 1 the handler side). Frames sent by the target are ignored. The connect has a 5 s timeout and there is no reconnect. The fork is closed with code 1000 when the call ends or on DELETE; a remote close marks it `closed`, an error `failed`.\n\nSSRF guard (`FORK_URL_ALLOWLIST`, comma-separated hostnames, IPs or CIDRs): a hostname in the URL must be listed, and every address it resolves to must be allowlisted too (an IP/CIDR entry); an IP-literal host must match a listed IP or CIDR. Ports are not restricted. An empty list refuses every fork with 403. The URL's query string and userinfo are never echoed or logged: `target` is `scheme://host[:port]/path`.",
     responses(

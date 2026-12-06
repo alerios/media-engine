@@ -40,6 +40,16 @@ async fn main() -> anyhow::Result<()> {
         max_setups = cfg.max_setups,
         "call-engine starting"
     );
+    let outbound = call_engine::outbound::OutboundConfig::from_env()
+        .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
+    tracing::info!(
+        "outbound: {}",
+        match outbound.as_ref().map(|o| &o.mode) {
+            None => "off",
+            Some(call_engine::outbound::OutboundMode::Proxy(_)) => "proxy",
+            Some(call_engine::outbound::OutboundMode::Direct) => "direct",
+        }
+    );
     let vcfg = VoipConfig::from_env()?;
     tracing::info!(
         sip_bind = %vcfg.sip_bind,
@@ -58,6 +68,10 @@ async fn main() -> anyhow::Result<()> {
         .with_header_names(names.clone())
         .with_strip_prefixes(StripPrefixes::from_env())
         .with_trust(TrustedSources::from_env());
+    let outbound_on = outbound.is_some();
+    if let Some(o) = outbound {
+        engine = engine.with_outbound(o, voip.clone());
+    }
     // Forks attach only to anchored calls: without anchoring the Calls API lists none.
     let mut forks = ForkTable::default();
     // Media anchoring is opt-in: without ANCHOR_NEXT_HOP_URI every INVITE takes the route path as always.
@@ -114,7 +128,12 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 tracing::info!(entries = allow.len(), "REST WebSocket forks enabled");
             }
-            let api = api.with_ws_forks(allow, metrics.clone());
+            let mut api = api.with_ws_forks(allow, metrics.clone());
+            if outbound_on {
+                api = api
+                    .with_outbound(Arc::new(engine.clone()), (*names).clone())
+                    .with_strip_prefixes(StripPrefixes::from_env());
+            }
             let bind: SocketAddr =
                 env_or("CALLS_API_BIND", calls_api::DEFAULT_BIND.parse().unwrap());
             calls_api::serve(bind, api);

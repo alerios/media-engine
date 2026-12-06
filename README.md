@@ -59,6 +59,7 @@ videos, stereo audio, decision probabilities, SIP ladders and timings. The page 
 | **Telephony** | SIP over UDP and TCP, PCMU and PCMA, hold and resume, session timers, late offer, RFC 4733 DTMF |
 | **Media forks** | Anchored calls; read-only forks over SIP dial-in (signed short-lived tokens) or WebSocket; caller and handler as two streams or one mix |
 | **Handover** | A SIP re-INVITE moves the far side of an anchored call; the caller's leg and the forks keep running |
+| **Outbound** | `POST /v1/calls` dials a number and hands the answered call to a call app (`direction: outbound`); direct or via an SBC proxy, destination allowlist, concurrency and rate limits |
 | **REST API** | List and get calls, hang up, start and stop forks; bearer token; OpenAPI 3.1 with Swagger UI |
 | **Operations** | Prometheus metrics, health check, graceful drain on SIGTERM, silent-call watchdog that never hangs up a held call |
 
@@ -107,10 +108,10 @@ docker compose -f deploy/compose/docker-compose.yml up --build call-engine
 ## Status
 
 Working and tested: inbound calls to WebSocket call apps, two-way audio with barge-in and DTMF, anchoring, media forks,
-handover and the REST API. CI runs unit tests, an echo call and an anchoring-and-forks call end to end; fourteen SIPp
-scenarios cover hold, session timers, TCP, late offer and RTP timeouts.
+handover, outbound calls and the REST API. CI runs unit tests, an echo call, an outbound call and an anchoring-and-forks
+call end to end; fourteen SIPp scenarios cover hold, session timers, TCP, late offer and RTP timeouts.
 
-Not yet: outbound calls, recording, the `play`/`say`, `gather` and `dial` verbs, the Twilio Media Streams format, TLS
+Not yet: recording, the `play`/`say`, `gather` and `dial` verbs, the Twilio Media Streams format, TLS
 and SRTP. A laptop load test passed 25 concurrent calls; capacity on server hardware has not been measured.
 
 ## Repository layout

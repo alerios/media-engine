@@ -34,7 +34,8 @@ pub struct LegInfo {
     pub leg: &'static str,
     /// `caller` or `handler`.
     pub role: &'static str,
-    /// Hosted: `setup` (being answered) or `active`. Anchored: `setup`, `up` or `ended`.
+    /// Hosted: `setup` (being answered or dialed), `active` or `ended` (finished outbound call).
+    /// Anchored: `setup`, `up` or `ended`.
     pub state: &'static str,
 }
 
@@ -47,6 +48,11 @@ pub struct CallInfo {
     pub anchor_id: Option<String>,
     pub since: SystemTime,
     pub legs: Vec<LegInfo>,
+    /// `inbound` or `outbound`.
+    pub direction: &'static str,
+    /// Hosted calls: `dialing`, `answered`, `completed` or `failed` (the last two only for
+    /// finished outbound calls, kept for a while). Anchored calls: `answered`.
+    pub state: &'static str,
 }
 
 /// The engine's active calls.
@@ -95,6 +101,8 @@ pub fn anchored_info(c: &AnchoredCallRef) -> CallInfo {
                 state,
             },
         ],
+        direction: "inbound",
+        state: "answered",
     }
 }
 

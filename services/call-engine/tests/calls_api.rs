@@ -5,10 +5,11 @@
 mod hosted;
 mod support;
 
-use call_engine::anchor_headers::TrustedSources;
+use call_engine::anchor_headers::{HeaderNames, TrustedSources};
 use call_engine::calls_api::{self, CallsApi};
 use call_engine::directory::{AnchoredDirectory, CallDirectory};
 use call_engine::forks::ForkTable;
+use call_engine::outbound::{OutboundDialer, OutboundRequest, PlaceError};
 use hosted::Hosted;
 use serde_json::Value;
 use std::sync::Arc;
@@ -652,4 +653,253 @@ async fn schemas_match_real_responses() {
     let (st, body) = get(addr, "/v1/calls", None).await;
     assert_eq!(st, 401);
     check_schema(&doc, "Error", &serde_json::from_str(&body).unwrap(), "401");
+}
+
+// ------------------------------------------------------------- POST /v1/calls
+
+/// A dialer that records what it was asked and answers with `result`.
+struct FakeDialer {
+    result: Result<String, PlaceError>,
+    seen: std::sync::Mutex<Vec<OutboundRequest>>,
+}
+
+impl FakeDialer {
+    fn new(result: Result<String, PlaceError>) -> Arc<FakeDialer> {
+        Arc::new(FakeDialer {
+            result,
+            seen: Default::default(),
+        })
+    }
+    fn calls(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
+
+impl OutboundDialer for FakeDialer {
+    fn place(&self, req: OutboundRequest) -> Result<String, PlaceError> {
+        self.seen.lock().unwrap().push(req);
+        self.result.clone()
+    }
+    fn knows_app(&self, key: &str) -> bool {
+        key == "main"
+    }
+}
+
+async fn serve_outbound(dialer: Option<Arc<FakeDialer>>) -> std::net::SocketAddr {
+    let dir: Arc<dyn CallDirectory> = Arc::new(AnchoredDirectory::new(
+        call_engine::anchor::Registry::default(),
+    ));
+    let mut api = CallsApi::new(dir, ForkTable::default(), API_TOKEN).expect("token set");
+    if let Some(d) = dialer {
+        api = api.with_outbound(d, HeaderNames::default());
+    }
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, api.router()).await.unwrap() });
+    addr
+}
+
+/// (status, body) of `POST path` with a JSON body.
+async fn post_json(
+    addr: std::net::SocketAddr,
+    path: &str,
+    bearer: Option<&str>,
+    body: &str,
+) -> (u16, String) {
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let auth = bearer
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    s.write_all(
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: test\r\n{auth}Content-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut buf = String::new();
+    within(s.read_to_string(&mut buf)).await.unwrap();
+    let status = buf
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    (
+        status,
+        buf.split("\r\n\r\n").nth(1).unwrap_or("").to_string(),
+    )
+}
+
+async fn post_call(addr: std::net::SocketAddr, body: &str) -> (u16, String) {
+    post_json(addr, "/v1/calls", Some(API_TOKEN), body).await
+}
+
+#[tokio::test]
+async fn post_calls_201() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let (st, body) = post_call(addr, r#"{"to":"sip:+15551234@example.com","app":"main"}"#).await;
+    assert_eq!(st, 201, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v, serde_json::json!({"callId": "c-1", "state": "dialing"}));
+    let seen = d.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].app, "main");
+    assert_eq!(seen[0].to, "sip:+15551234@example.com");
+    assert_eq!(seen[0].timeout, Duration::from_secs(30));
+    assert!(seen[0].headers.is_empty());
+}
+
+#[tokio::test]
+async fn post_calls_passes_fields() {
+    let d = FakeDialer::new(Ok("c-2".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let (st, body) = post_call(
+        addr,
+        r#"{"to":"sip:a@b","from":"+1555","app":"main","timeoutSecs":120,"headers":{"X-Ref":"r1"}}"#,
+    )
+    .await;
+    assert_eq!(st, 201, "{body}");
+    let seen = d.seen.lock().unwrap();
+    assert_eq!(seen[0].from.as_deref(), Some("+1555"));
+    assert_eq!(seen[0].timeout, Duration::from_secs(120));
+    assert_eq!(
+        seen[0].headers,
+        vec![("X-Ref".to_string(), "r1".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn post_calls_requires_bearer() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let body = r#"{"to":"sip:a@b","app":"main"}"#;
+    assert_eq!(post_json(addr, "/v1/calls", None, body).await.0, 401);
+    assert_eq!(
+        post_json(addr, "/v1/calls", Some("wrong"), body).await.0,
+        401
+    );
+    assert_eq!(d.calls(), 0);
+}
+
+#[tokio::test]
+async fn post_calls_errors() {
+    let ok = r#"{"to":"sip:a@b","app":"main"}"#;
+    for (err, status, code) in [
+        (PlaceError::Disabled, 404, "outbound_disabled"),
+        (PlaceError::Draining, 503, "draining"),
+        (PlaceError::NotAllowed, 403, "to_not_allowed"),
+        (PlaceError::TooMany, 429, "too_many_calls"),
+        (PlaceError::RateLimited, 429, "rate_limited"),
+        (PlaceError::Invalid("bad".into()), 400, "invalid_request"),
+    ] {
+        let addr = serve_outbound(Some(FakeDialer::new(Err(err.clone())))).await;
+        let (st, body) = post_call(addr, ok).await;
+        assert_eq!((st, error_code(&body).as_str()), (status, code), "{err:?}");
+    }
+
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    for (body, code) in [
+        (r#"{"app":"main"}"#, "invalid_request"),
+        (r#"{"to":"http://x","app":"main"}"#, "invalid_request"),
+        (r#"{"to":"sip:a@b"}"#, "invalid_request"),
+        (
+            r#"{"to":"sip:a@b","app":"main","timeoutSecs":0}"#,
+            "invalid_request",
+        ),
+        (
+            r#"{"to":"sip:a@b","app":"main","timeoutSecs":121}"#,
+            "invalid_request",
+        ),
+        (
+            r#"{"to":"sip:a@b","app":"main","extra":1}"#,
+            "invalid_request",
+        ),
+        (r#"not json"#, "invalid_request"),
+        (r#"{"to":"sip:a@b","app":"nope"}"#, "unknown_app"),
+    ] {
+        let (st, resp) = post_call(addr, body).await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert_eq!(error_code(&resp), code, "{body}");
+    }
+    assert_eq!(d.calls(), 0, "no invalid request reached the dialer");
+}
+
+#[tokio::test]
+async fn post_calls_rejects_spoofing_headers() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    for h in [
+        r#"{"X-Fork-Auth":"x"}"#,
+        r#"{"x-anchor-id":"a"}"#,
+        r#"{"X-Handover-Seq":"1"}"#,
+        r#"{"Authorization":"b"}"#,
+        r#"{"Contact":"c"}"#,
+        r#"{"X-Anchor-Foo":"1"}"#,
+        r#"{"x-handover-bar":"1"}"#,
+        r#"{"X-A":"1","x-a":"2"}"#,
+        r#"{"X-Ok":"line\r\nInjected: 1"}"#,
+    ] {
+        let body = format!(r#"{{"to":"sip:a@b","app":"main","headers":{h}}}"#);
+        let (st, resp) = post_call(addr, &body).await;
+        assert_eq!(st, 400, "{h}: {resp}");
+        assert_eq!(error_code(&resp), "invalid_request", "{h}");
+    }
+    let many: String = (0..11)
+        .map(|i| format!(r#""X-H{i}":"v""#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = format!(r#"{{"to":"sip:a@b","app":"main","headers":{{{many}}}}}"#);
+    assert_eq!(post_call(addr, &body).await.0, 400);
+    let long = "v".repeat(257);
+    let body = format!(r#"{{"to":"sip:a@b","app":"main","headers":{{"X-L":"{long}"}}}}"#);
+    assert_eq!(post_call(addr, &body).await.0, 400);
+    assert_eq!(d.calls(), 0, "the dialer was never called");
+}
+
+#[tokio::test]
+async fn post_calls_disabled_without_dialer() {
+    let addr = serve_outbound(None).await;
+    let (st, body) = post_call(addr, r#"{"to":"sip:a@b","app":"main"}"#).await;
+    assert_eq!(st, 404);
+    assert_eq!(error_code(&body), "outbound_disabled");
+}
+
+#[tokio::test]
+async fn post_calls_rejects_injection_in_to_and_from() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let long = format!("sip:{}@h", "a".repeat(260));
+    let long_from = "f".repeat(257);
+    for body in [
+        r#"{"to":"sip:a@h","app":"main","from":"a\r\nX: y"}"#.to_string(),
+        r#"{"to":"sip:a b@1.2.3.4","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4>;x","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4\r\nX: y","app":"main"}"#.to_string(),
+        r#"{"to":"sip:\"a@h","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4?X-Evil=1","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4;x?","app":"main"}"#.to_string(),
+        format!(r#"{{"to":"{long}","app":"main"}}"#),
+        format!(r#"{{"to":"sip:a@h","app":"main","from":"{long_from}"}}"#),
+    ] {
+        let (st, resp) = post_call(addr, &body).await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert_eq!(error_code(&resp), "invalid_request");
+    }
+    assert_eq!(d.calls(), 0);
+}
+
+#[tokio::test]
+async fn post_calls_rejects_oversized_body() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let pad = "x".repeat(17 * 1024);
+    let body = format!(r#"{{"to":"sip:a@b","app":"main","from":"{pad}"}}"#);
+    let (st, _) = post_call(addr, &body).await;
+    assert!(st == 413 || st == 400, "status {st}");
+    assert_eq!(d.calls(), 0);
 }

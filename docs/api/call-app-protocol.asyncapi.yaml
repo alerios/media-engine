@@ -103,16 +103,28 @@ components:
     sessionNew:
       name: session:new
       title: session:new
-      summary: Engine to app. A call arrived; needs an ack within APP_ACK_TIMEOUT_MS (default 4000 ms, max 4500 ms).
+      summary: Engine to app. A call arrived (inbound) or the callee answered (outbound); needs an ack within APP_ACK_TIMEOUT_MS (default 4000 ms, max 4500 ms).
       description: |
-        `call_status` is `trying`. `data.call_id` is the SIP Call-ID, the id the Calls REST API
-        uses for this call (`/v1/calls/{callId}`, percent-encoded). `data.sip.headers` carries the
-        INVITE headers; `Authorization`, `Proxy-Authorization` and the fork-auth header are
-        removed, and anchoring headers are removed when the INVITE came from an untrusted source
-        (see `sip-headers.md`). The ack data is the verb list.
+        `call_status` is `trying`. `data.direction` is `inbound` (an INVITE arrived) or `outbound`
+        (the engine placed the call with `POST /v1/calls` and the callee answered; `to` is then the
+        requested `to` URI as given, `from` the requested `from` as given (empty when none was
+        given), and `originating_sip_ip` the `to` host when it is an IP literal, else `0.0.0.0`).
+        `data.call_id` is the id the Calls REST API uses for this call (`/v1/calls/{callId}`,
+        percent-encoded): inbound, the SIP Call-ID of the INVITE; outbound, the engine-minted id
+        that `POST /v1/calls` returned as `callId` (not the SIP Call-ID of the outbound INVITE).
         `application_sid` is the app URL with path and query removed (scheme, host, port).
-        A first verb of `hangup` rejects the call with 480; the app then still receives
-        `call:status` `completed`.
+        The ack data is the verb list.
+
+        Inbound: `data.sip.headers` carries the INVITE headers; `Authorization`,
+        `Proxy-Authorization` and the fork-auth header are removed, and anchoring headers are removed
+        when the INVITE came from an untrusted source (see `sip-headers.md`). A first verb of
+        `hangup` rejects the call with 480; the app then still receives `call:status` `completed`.
+
+        Outbound: `data.sip.headers` carries the `headers` given to `POST /v1/calls`. The call is
+        already answered, so when the engine rejects it (a first verb of `hangup`, no ack in time, an
+        app error) it sends a BYE to the callee instead of answering 480. The app still receives
+        one `call:status` `completed` once it has received `session:new`. An app that cannot be
+        reached never gets `session:new`, and so gets no `call:status`; the callee is hung up.
       payload:
         $ref: '#/components/schemas/envelope'
       examples:
@@ -134,6 +146,23 @@ components:
               sip:
                 headers:
                   Call-ID: c1
+        - name: new outbound call
+          payload:
+            type: session:new
+            msgid: 5a7e1c90-2d4b-4f68-8b13-9e0c6d2f7a41
+            call_sid: 0e9c4b7a-3f12-4a85-b6d0-18c7a5e2d9f3
+            data:
+              call_sid: 0e9c4b7a-3f12-4a85-b6d0-18c7a5e2d9f3
+              direction: outbound
+              from: '+15557654321'
+              to: sip:+15551234567@192.0.2.30
+              call_id: 9d4f2c1a-6b7e-4e08-a3c5-7f1b0d9e2a64
+              call_status: trying
+              account_sid: media-engine-dev
+              originating_sip_ip: 192.0.2.30
+              application_sid: ws://app.example.com:8100
+              sip:
+                headers: {}
     verbHook:
       name: verb:hook
       title: verb:hook
