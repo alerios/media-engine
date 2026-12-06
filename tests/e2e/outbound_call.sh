@@ -16,7 +16,13 @@ export CALL_ENGINE_HEALTH="127.0.0.1:9001"
 export APP_ROUTES='{"*":"ws://127.0.0.1:8091/app","outbound":"ws://127.0.0.1:8091/app"}'
 export ECHO_PUBLIC_HOST="127.0.0.1"
 export OUTBOUND_TO_ALLOW="127.0.0.1"
-# Per-run secret, never printed (no `set -x`), never written to a file.
+# Pin every setting that changes mode or limits so a developer's shell cannot alter the test.
+export OUTBOUND_PROXY_URI=""
+export OUTBOUND_MAX_CONCURRENT=100
+export OUTBOUND_CPS=10
+export CALLS_API_BIND="127.0.0.1:9080"
+# Per-run secret, never printed, never written to a file. Tracing is switched off around its handling.
+{ set +x; } 2>/dev/null
 CALLS_API_TOKEN="$(python3 -I -c 'import secrets;print(secrets.token_hex(24))')"
 export CALLS_API_TOKEN
 E2E_TIMEOUT_SECS="${E2E_TIMEOUT_SECS:-1500}"
@@ -24,12 +30,15 @@ API="http://127.0.0.1:9080"
 COMPOSE=(docker compose -p media-engine-e2e -f deploy/compose/docker-compose.yml --profile echo --profile e2e)
 
 STATUS=0
+STARTED=0   # set right before `compose up`: only then does cleanup tear the project down
 WORK="$(mktemp -d)"
 fail() { echo "E2E FAIL: $*" >&2; STATUS=1; }
 logs() { "${COMPOSE[@]}" logs --no-color --tail=200 || true; }
 cleanup() {
-  [ "$STATUS" -ne 0 ] && logs
-  "${COMPOSE[@]}" down --remove-orphans -t 5 || true
+  if [ "$STARTED" = 1 ]; then
+    [ "$STATUS" -ne 0 ] && logs
+    "${COMPOSE[@]}" down --remove-orphans -t 5 || true
+  fi
   rm -rf "$WORK"
   exit "$STATUS"
 }
@@ -37,6 +46,7 @@ trap cleanup EXIT
 
 # Calls API: the bearer token goes through curl's stdin config, never the command line.
 api() { # api METHOD PATH [JSON] -> prints "<body>\n<status>"
+  { set +x; } 2>/dev/null
   local m=$1 p=$2 d=${3:-}
   { printf 'header = "Authorization: Bearer %s"\n' "$CALLS_API_TOKEN"; } |
     curl -sS -K - -X "$m" -H 'Content-Type: application/json' ${d:+--data "$d"} -w '\n%{http_code}' "$API$p"
@@ -63,6 +73,7 @@ fi
 
 # 1. stack up
 if [ "${NO_BUILD:-0}" = 1 ]; then BUILD_FLAG=--no-build; else BUILD_FLAG=--build; timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" build sipp || { fail "build sipp image"; exit 1; }; fi
+STARTED=1
 timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app call-engine || { fail "compose up"; exit 1; }
 
 # 2. wait for health
@@ -81,7 +92,12 @@ chmod -R a+rX "$WORK"
 "${COMPOSE[@]}" run --rm -T -v "$WORK:/work/tmp:ro" sipp -sf /work/tmp/uas_play.xml \
   -i 127.0.0.1 -mi 127.0.0.1 -p "$UAS_PORT" -m 1 -timeout 60s -nostdin >"$WORK/sipp.log" 2>&1 &
 UAS_PID=$!
-sleep 3
+deadline=$((SECONDS + 60))
+until ss -H -uln "sport = :${UAS_PORT}" | grep -q .; do
+  if ! kill -0 "$UAS_PID" 2>/dev/null; then cat "$WORK/sipp.log" >&2; fail "SIPp callee exited before listening"; exit 1; fi
+  if [ "$SECONDS" -ge "$deadline" ]; then fail "SIPp callee not listening on UDP ${UAS_PORT} within 60s"; exit 1; fi
+  sleep 1
+done
 
 # 4. place the call
 resp="$(api POST /v1/calls "{\"to\":\"sip:callee@127.0.0.1:${UAS_PORT}\",\"app\":\"outbound\",\"timeoutSecs\":20}")"
@@ -116,12 +132,12 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   sleep 1
 done
 echo "rtp_packets_out_total=${out:-<missing>}"
-awk -v v="${out:-0}" 'BEGIN{exit !(v>=100)}' || { fail "rtp_packets_out_total < 100"; exit 1; }
+awk -v v="${out:-0}" 'BEGIN{exit !(v>=100)}' || { fail "rtp_packets_out_total=${out:-<missing>} < 100"; exit 1; }
 
 # 7. end the call from the API (deterministic; echo-app never hangs up)
 r="$(api DELETE "/v1/calls/$enc")"
 dcode="$(printf '%s\n' "$r" | tail -n1)"
-case "$dcode" in 200|202|204) ;; *) fail "DELETE /v1/calls -> $dcode"; exit 1;; esac
+[ "$dcode" = 204 ] || { fail "DELETE /v1/calls -> $dcode (expected 204)"; exit 1; }
 if ! timeout 30 tail --pid="$UAS_PID" -f /dev/null; then fail "SIPp callee still running"; exit 1; fi
 wait "$UAS_PID"; rc=$?
 if [ "$rc" -ne 0 ]; then cat "$WORK/sipp.log" >&2; fail "sipp callee exited with $rc"; exit 1; fi

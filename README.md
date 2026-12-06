@@ -108,8 +108,8 @@ docker compose -f deploy/compose/docker-compose.yml up --build call-engine
 ## Status
 
 Working and tested: inbound calls to WebSocket call apps, two-way audio with barge-in and DTMF, anchoring, media forks,
-handover, outbound calls and the REST API. CI runs unit tests, an echo call, an outbound call and an anchoring-and-forks call end to end; fourteen SIPp
-scenarios cover hold, session timers, TCP, late offer and RTP timeouts.
+handover, outbound calls and the REST API. CI runs unit tests, an echo call, an outbound call and an anchoring-and-forks
+call end to end; fourteen SIPp scenarios cover hold, session timers, TCP, late offer and RTP timeouts.
 
 Not yet: recording, the `play`/`say`, `gather` and `dial` verbs, the Twilio Media Streams format, TLS
 and SRTP. A laptop load test passed 25 concurrent calls; capacity on server hardware has not been measured.
