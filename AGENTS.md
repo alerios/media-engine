@@ -31,7 +31,9 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
   baresip is NOT installed (needs sudo/apt); use sipp or another softphone for manual calls.
 - `cp .env.example .env` (gitignored). `.env` holds only engine settings: `SIP_BIND`, `SIP_ADVERTISE_IP`,
   `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
-  `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below). An invalid `APP_ROUTES` makes the engine refuse to start.
+  `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
+  (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
+  on when the proxy or the allowlist is set, direct mode with only the allowlist). An invalid `APP_ROUTES` or outbound value makes the engine refuse to start.
 
 ## Commands (all must pass; CI runs the same)
 

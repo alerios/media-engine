@@ -9,5 +9,6 @@ pub mod engine;
 pub mod fork_token;
 pub mod forks;
 pub mod media_io;
+pub mod outbound;
 pub mod voip;
 pub mod ws_fork;

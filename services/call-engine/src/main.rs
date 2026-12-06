@@ -40,6 +40,16 @@ async fn main() -> anyhow::Result<()> {
         max_setups = cfg.max_setups,
         "call-engine starting"
     );
+    let outbound = call_engine::outbound::OutboundConfig::from_env()
+        .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
+    tracing::info!(
+        "outbound: {}",
+        match outbound.as_ref().map(|o| &o.mode) {
+            None => "off",
+            Some(call_engine::outbound::OutboundMode::Proxy(_)) => "proxy",
+            Some(call_engine::outbound::OutboundMode::Direct) => "direct",
+        }
+    );
     let vcfg = VoipConfig::from_env()?;
     tracing::info!(
         sip_bind = %vcfg.sip_bind,
