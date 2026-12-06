@@ -6,7 +6,7 @@
 use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
 use call_engine::engine::{Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe};
 use engine_calls::routes::Routes;
-use engine_calls::service::{Config, EndReason, NewCall};
+use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -206,6 +206,8 @@ impl Hosted {
                 request_uri: String::new(),
                 headers: vec![("Call-ID".into(), call_id.into())],
                 source: "192.0.2.10:5060".parse().unwrap(),
+                direction: Direction::Inbound,
+                route_key: None,
             },
             probe: probe.clone(),
             _cancel_tx: cancel_tx,

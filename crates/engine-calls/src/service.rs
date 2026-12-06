@@ -62,6 +62,22 @@ pub trait CallControl: Send + Sync + 'static {
     fn hangup<'a>(&'a self, call_id: &'a str) -> BoxFuture<'a, ()>;
 }
 
+/// Which side originated the call; reported to the app as `data.direction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Inbound,
+    Outbound,
+}
+
+impl Direction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Direction::Inbound => "inbound",
+            Direction::Outbound => "outbound",
+        }
+    }
+}
+
 /// An INVITE handed to the service.
 #[derive(Clone, Debug)]
 pub struct NewCall {
@@ -72,6 +88,9 @@ pub struct NewCall {
     pub request_uri: String,
     pub headers: Vec<(String, String)>,
     pub source: SocketAddr,
+    pub direction: Direction,
+    /// When set, the app route is exactly this `APP_ROUTES` key (no Request-URI/To/`*` lookup); unknown = 404.
+    pub route_key: Option<String>,
 }
 
 /// "Accept the INVITE now."
@@ -384,7 +403,7 @@ impl CallService {
 
 fn call_data(call_sid: &str, req: &NewCall, status: &str, extra: Option<(&str, Value)>) -> Value {
     let mut d = json!({
-        "call_sid": call_sid, "direction": "inbound", "from": req.from, "to": req.to,
+        "call_sid": call_sid, "direction": req.direction.as_str(), "from": req.from, "to": req.to,
         "call_id": req.call_id, "call_status": status, "account_sid": ACCOUNT_SID,
     });
     if let Some((k, v)) = extra {
@@ -435,12 +454,11 @@ impl CallService {
             tracing::warn!(call_id = %req.call_id, "too many concurrent setups; rejecting 503");
             return reject(503);
         };
-        let Some(url) = inner
-            .cfg
-            .routes
-            .resolve_call(&req.request_uri, &req.to)
-            .map(str::to_string)
-        else {
+        let resolved = match &req.route_key {
+            Some(k) => inner.cfg.routes.get_key(k),
+            None => inner.cfg.routes.resolve_call(&req.request_uri, &req.to),
+        };
+        let Some(url) = resolved.map(str::to_string) else {
             tracing::warn!(call_id = %req.call_id, "no route for call");
             return reject(404);
         };

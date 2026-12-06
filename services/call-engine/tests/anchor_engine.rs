@@ -6,7 +6,7 @@ use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
 use call_engine::engine::{
     Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe, MediaWatch,
 };
-use engine_calls::service::{Config, EndReason, NewCall};
+use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -234,6 +234,8 @@ impl Env {
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
                 source: source.parse().unwrap(),
+                direction: Direction::Inbound,
+                route_key: None,
             },
             rejected: rejected.clone(),
             b: Mutex::new(self.b_parts.lock().unwrap().take()),

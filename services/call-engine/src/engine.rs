@@ -18,7 +18,7 @@ use crate::voip::{InboundCall, Voip};
 use anyhow::Result;
 use engine_calls::actions::ListenAction;
 use engine_calls::service::{
-    CallControl, CallService, Config, EndReason, MediaEvent, NewCall, Reject,
+    CallControl, CallService, Config, Direction, EndReason, MediaEvent, NewCall, Reject,
 };
 use engine_common::health::Metrics;
 use engine_stream::listen::ListenConfig;
@@ -152,6 +152,8 @@ impl Incoming for RvoipIncoming {
             request_uri: self.0.request_uri.clone(),
             headers: self.0.headers.clone(),
             source: self.0.source,
+            direction: Direction::Inbound,
+            route_key: None,
         }
     }
     fn cancelled(&self) -> oneshot::Receiver<()> {

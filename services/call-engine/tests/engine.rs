@@ -6,7 +6,7 @@ use call_engine::engine::{
     Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe, MediaWatch, Served,
 };
 use engine_calls::routes::Routes;
-use engine_calls::service::{Config, EndReason, NewCall};
+use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -366,6 +366,8 @@ fn fake_call_with(
                 )
                 .collect(),
             source: "192.0.2.10:5060".parse().unwrap(),
+            direction: Direction::Inbound,
+            route_key: None,
         },
         probe: probe.clone(),
         gate: Mutex::new(gate),

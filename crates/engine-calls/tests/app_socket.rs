@@ -3,7 +3,8 @@
 use engine_calls::actions::{Action, ListenAction, parse_actions};
 use engine_calls::routes::Routes;
 use engine_calls::service::{
-    Answer, BoxFuture, CallControl, CallService, Config, EndReason, MediaEvent, NewCall, Reject,
+    Answer, BoxFuture, CallControl, CallService, Config, Direction, EndReason, MediaEvent, NewCall,
+    Reject,
 };
 use engine_common::health::Metrics;
 use futures_util::{SinkExt, StreamExt};
@@ -239,6 +240,8 @@ impl Harness {
             request_uri: String::new(),
             headers: vec![("Call-ID".to_string(), call_id.to_string())],
             source: "192.0.2.10:5060".parse().unwrap(),
+            direction: Direction::Inbound,
+            route_key: None,
         }
     }
 
@@ -957,4 +960,49 @@ async fn shutdown_during_app_connect_rejects_503() {
     h.svc.shutdown(Duration::from_secs(2)).await;
     assert_eq!(code_of(within(nc).await.unwrap()), 503);
     wait_until("map empty", || h.svc.active_calls() == 0).await;
+}
+
+#[tokio::test]
+async fn session_new_direction_outbound() {
+    let mut h = Harness::new().await;
+    let mut req = h.req("o1");
+    req.direction = Direction::Outbound;
+    let svc = h.svc.clone();
+    let nc = tokio::spawn(async move { svc.new_call(req).await });
+    let mut conn = h.app.accept().await;
+    let m = conn.expect("session:new").await;
+    assert_eq!(m["data"]["direction"], "outbound");
+    conn.ack(&m, json!([{"verb":"hangup"}]));
+    assert_eq!(code_of(within(nc).await.unwrap()), 480);
+    assert_eq!(Direction::Outbound.as_str(), "outbound");
+    assert_eq!(Direction::Inbound.as_str(), "inbound");
+}
+
+#[tokio::test]
+async fn route_key_overrides_resolution() {
+    // "*" points at a dead port: only the "outbound" key reaches the fake app.
+    let mut h = Harness::build(true, |cfg, app_url| {
+        let routes = json!({"*": "ws://127.0.0.1:1/other", "outbound": app_url});
+        cfg.routes = Routes::from_json(&routes.to_string()).unwrap();
+    })
+    .await;
+    let mut req = h.req("k1");
+    req.route_key = Some("outbound".into());
+    let svc = h.svc.clone();
+    let nc = tokio::spawn(async move { svc.new_call(req).await });
+    let mut conn = h.app.accept().await;
+    let m = conn.expect("session:new").await;
+    conn.ack(&m, json!([{"verb":"hangup"}]));
+    assert_eq!(code_of(within(nc).await.unwrap()), 480);
+
+    // an unknown key never falls back to "*" or the To user
+    let mut req = h.req("k2");
+    req.route_key = Some("missing".into());
+    assert_eq!(code_of(h.svc.new_call(req).await), 404);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), h.app.conns.recv())
+            .await
+            .is_err(),
+        "no socket opened for an unknown route key"
+    );
 }
