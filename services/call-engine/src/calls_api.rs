@@ -51,8 +51,9 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9080";
 #[schema(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct Call {
-    /// The call's SIP Call-ID. For hosted calls, the `call_id` the call app receives in
-    /// `session:new`. Percent-encode it when used in a path.
+    /// The call id. Inbound: the call's SIP Call-ID (for hosted calls, the `call_id` the call
+    /// app receives in `session:new`). Outbound: the engine-minted id returned as `callId` by
+    /// `POST /v1/calls`, also the app's `call_id`. Percent-encode it when used in a path.
     call_id: String,
     kind: CallKindDoc,
     /// `inbound` or `outbound` (placed with `POST /v1/calls`).
@@ -152,7 +153,10 @@ pub enum ForkStateDoc {
 #[schema(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct CreateCall {
-    /// The callee, a `sip:` URI.
+    /// The callee, a `sip:` URI without a `?headers` part. Direct mode (`OUTBOUND_TO_ALLOW`): the
+    /// INVITE goes to the `to` host, which must be in `OUTBOUND_TO_ALLOW` (403 otherwise). Proxy
+    /// mode (`OUTBOUND_PROXY_URI`): the INVITE goes to `sip:<user of to>@<proxy host:port>`; the
+    /// `to` host is not used and destination filtering is the proxy's or SBC's job.
     #[schema(example = "sip:+15551234567@carrier.example.com")]
     to: String,
     /// The caller identity the app sees as `from`.
@@ -517,7 +521,7 @@ async fn list_calls(
     path = "/v1/calls",
     tag = "calls",
     request_body(content = CreateCall, description = "The callee, the app and options. Unknown fields are refused. The body is at most 16 KiB."),
-    description = "Starts dialing `to` and returns at once with the call id (`state` `dialing`). When the callee answers, the engine opens the app session for `app` (`direction` `outbound` in `session:new`). Poll `GET /v1/calls/{callId}` for the state, or hang up with `DELETE`. Outbound is on when `OUTBOUND_PROXY_URI` or `OUTBOUND_TO_ALLOW` is set.",
+    description = "Starts dialing `to` and returns at once with the call id (`state` `dialing`). When the callee answers, the engine opens the app session for `app` (`direction` `outbound` in `session:new`). Poll `GET /v1/calls/{callId}` for the state, or hang up with `DELETE`. Outbound is on when `OUTBOUND_PROXY_URI` (proxy mode) or `OUTBOUND_TO_ALLOW` (direct mode) is set; the two are exclusive.",
     responses(
         (status = 201, description = "Dialing started.", body = CreatedCall),
         (status = 400, description = "Bad body, header or timeout (`invalid_request`), or `app` is not an `APP_ROUTES` key (`unknown_app`).", body = Error),
@@ -633,6 +637,9 @@ fn parse_create(
     if !to.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("sip:")) {
         return Err("`to` must be a sip: URI".into());
     }
+    if to.contains('?') {
+        return Err("`to` must not have a `?headers` part; use `headers`".into());
+    }
     let app = text("app")?.ok_or("`app` is required")?;
     let from = text("from")?;
     if from
@@ -727,7 +734,7 @@ fn check_headers(
     get,
     path = "/v1/calls/{callId}",
     tag = "calls",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     responses(
         (status = 200, description = "The call.", body = Call),
         (status = 400, description = "The path segment could not be decoded (`invalid_request`).", body = Error),
@@ -755,7 +762,7 @@ async fn get_call(
     delete,
     path = "/v1/calls/{callId}",
     tag = "calls",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     responses(
         (status = 204, description = "BYE sent on every leg; the call's forks are closed."),
         (status = 400, description = "The path segment could not be decoded (`invalid_request`).", body = Error),
@@ -784,7 +791,7 @@ async fn delete_call(
     get,
     path = "/v1/calls/{callId}/forks",
     tag = "forks",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     responses(
         (status = 200, description = "The call's forks (a hosted call has none).", body = Vec<Fork>),
         (status = 400, description = "The path segment could not be decoded (`invalid_request`).", body = Error),
@@ -813,7 +820,7 @@ async fn list_forks(
     path = "/v1/calls/{callId}/forks/{forkId}",
     tag = "forks",
     params(
-        ("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`."),
+        ("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`."),
         ("forkId" = String, Path, description = "The fork's id, as returned when it was listed or started."),
     ),
     responses(
@@ -853,7 +860,7 @@ async fn delete_fork(
     post,
     path = "/v1/calls/{callId}/forks",
     tag = "forks",
-    params(("callId" = String, Path, description = "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
+    params(("callId" = String, Path, description = "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.")),
     request_body(content = WsForkRequest, description = "The fork target. Unknown fields are refused. The body is at most 16 KiB."),
     description = "The engine connects to `url` and pushes the call's audio one way: first a text frame of JSON metadata `{callId, forkId, anchorId, streams, sampleRate, encoding: \"L16\", channels, metadata}`, then binary frames of L16 little-endian PCM, 20 ms each. `mono` mixes caller and handler; `dual` interleaves two channels (channel 0 the caller side, channel 1 the handler side). Frames sent by the target are ignored. The connect has a 5 s timeout and there is no reconnect. The fork is closed with code 1000 when the call ends or on DELETE; a remote close marks it `closed`, an error `failed`.\n\nSSRF guard (`FORK_URL_ALLOWLIST`, comma-separated hostnames, IPs or CIDRs): a hostname in the URL must be listed, and every address it resolves to must be allowlisted too (an IP/CIDR entry); an IP-literal host must match a listed IP or CIDR. Ports are not restricted. An empty list refuses every fork with 403. The URL's query string and userinfo are never echoed or logged: `target` is `scheme://host[:port]/path`.",
     responses(

@@ -17,8 +17,9 @@ health port, `CALL_ENGINE_HEALTH`, default 9001. The same document is served at
 and the document are unauthenticated; the `/v1` routes need `Authorization: Bearer
 <CALLS_API_TOKEN>`, and the API listens on `CALLS_API_BIND` (default `127.0.0.1:9080`).
 
-`callId` in the paths is the call's SIP Call-ID (for a hosted call, the `call_id` the call app
-gets in `session:new`), percent-encoded.
+`callId` in the paths is, for an inbound call, the call's SIP Call-ID (for a hosted call, the
+`call_id` the call app gets in `session:new`), and for an outbound call the engine-minted id that
+`POST /v1/calls` returns as `callId` (the app gets the same value as `call_id`); percent-encoded.
 
 `POST /v1/calls` places an outbound call (see the `create_call` operation in the OpenAPI document); the app
 then sees `session:new` with `direction: outbound` once the callee answers.

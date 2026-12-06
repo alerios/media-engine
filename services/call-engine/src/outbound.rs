@@ -1,8 +1,10 @@
 //! Outbound calling: configuration (`OUTBOUND_*`).
 //!
-//! Outbound is ON when `OUTBOUND_PROXY_URI` or `OUTBOUND_TO_ALLOW` is set. With a proxy, every
-//! INVITE goes to it; with only the allowlist the INVITE goes straight to the `to` host (direct
-//! mode). The allowlist, when set, applies in both modes. Both unset: outbound is off.
+//! Outbound is ON when `OUTBOUND_PROXY_URI` or `OUTBOUND_TO_ALLOW` is set, never both (startup
+//! error). Proxy mode: every INVITE goes to the proxy as `sip:<user of to>@<proxy host:port>`; the
+//! `to` host is not used and destination filtering is the proxy's/SBC's job. Direct mode: the
+//! INVITE goes straight to the `to` host, which must be in the allowlist. Both unset: outbound is
+//! off.
 
 use crate::anchor::COriginator;
 use crate::anchor_headers::{source_matches, source_spec_valid};
@@ -39,6 +41,7 @@ impl AllowList {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundConfig {
     pub mode: OutboundMode,
+    /// Set in direct mode only (proxy mode refuses `OUTBOUND_TO_ALLOW`).
     pub allow: Option<AllowList>,
     pub max_concurrent: usize,
     pub cps: u32,
@@ -62,7 +65,7 @@ fn positive<T: std::str::FromStr + PartialOrd + Default>(
 }
 
 impl OutboundConfig {
-    /// `Ok(None)` when outbound is off (neither proxy nor allowlist set).
+    /// `Ok(None)` when outbound is off (neither proxy nor allowlist set). Both set is an error.
     pub fn from_lookup(
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<OutboundConfig>, String> {
@@ -73,10 +76,20 @@ impl OutboundConfig {
         };
         let proxy = set("OUTBOUND_PROXY_URI");
         let allow_raw = set("OUTBOUND_TO_ALLOW");
-        if let Some(p) = &proxy
-            && !p.starts_with("sip:")
-        {
-            return Err("OUTBOUND_PROXY_URI must be a SIP URI starting with sip:".into());
+        if let Some(p) = &proxy {
+            if !p.starts_with("sip:") {
+                return Err("OUTBOUND_PROXY_URI must be a SIP URI starting with sip:".into());
+            }
+            if uri_host(p).is_none() {
+                return Err("OUTBOUND_PROXY_URI must be a SIP URI with a host".into());
+            }
+            if allow_raw.is_some() {
+                return Err(
+                    "OUTBOUND_TO_ALLOW applies to direct mode only; filter destinations \
+                     in the SBC/proxy (unset OUTBOUND_TO_ALLOW or OUTBOUND_PROXY_URI)"
+                        .into(),
+                );
+            }
         }
         let allow = match allow_raw {
             None => None,
@@ -550,15 +563,27 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_applies_with_proxy() {
-        let c = cfg(&[
+    fn allowlist_with_proxy_is_refused() {
+        let e = cfg(&[
             ("OUTBOUND_PROXY_URI", "sip:p:5060"),
             ("OUTBOUND_TO_ALLOW", "10.0.0.0/8"),
         ])
-        .unwrap()
-        .unwrap();
-        assert!(matches!(c.mode, OutboundMode::Proxy(_)));
-        assert!(c.allow.unwrap().contains("10.9.9.9".parse().unwrap()));
+        .unwrap_err();
+        assert!(
+            e.contains("OUTBOUND_TO_ALLOW applies to direct mode only"),
+            "{e}"
+        );
+        assert!(e.contains("filter destinations in the SBC/proxy"), "{e}");
+    }
+
+    #[test]
+    fn proxy_uri_needs_a_host() {
+        for bad in ["sip:", "sip:u@", "sip:;lr", "sip:u@:5060"] {
+            let e = cfg(&[("OUTBOUND_PROXY_URI", bad)]).unwrap_err();
+            assert!(e.contains("with a host"), "{bad}: {e}");
+        }
+        assert!(cfg(&[("OUTBOUND_PROXY_URI", "sip:p.example;lr")]).is_ok());
+        assert!(cfg(&[("OUTBOUND_PROXY_URI", "sip:[2001:db8::1]:5060")]).is_ok());
     }
 
     #[test]

@@ -135,7 +135,7 @@
           "calls"
         ],
         "summary": "Place an outbound call.",
-        "description": "Starts dialing `to` and returns at once with the call id (`state` `dialing`). When the callee answers, the engine opens the app session for `app` (`direction` `outbound` in `session:new`). Poll `GET /v1/calls/{callId}` for the state, or hang up with `DELETE`. Outbound is on when `OUTBOUND_PROXY_URI` or `OUTBOUND_TO_ALLOW` is set.",
+        "description": "Starts dialing `to` and returns at once with the call id (`state` `dialing`). When the callee answers, the engine opens the app session for `app` (`direction` `outbound` in `session:new`). Poll `GET /v1/calls/{callId}` for the state, or hang up with `DELETE`. Outbound is on when `OUTBOUND_PROXY_URI` (proxy mode) or `OUTBOUND_TO_ALLOW` (direct mode) is set; the two are exclusive.",
         "operationId": "create_call",
         "requestBody": {
           "description": "The callee, the app and options. Unknown fields are refused. The body is at most 16 KiB.",
@@ -248,7 +248,7 @@
           {
             "name": "callId",
             "in": "path",
-            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "description": "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -313,7 +313,7 @@
           {
             "name": "callId",
             "in": "path",
-            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "description": "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -383,7 +383,7 @@
           {
             "name": "callId",
             "in": "path",
-            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "description": "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -452,7 +452,7 @@
           {
             "name": "callId",
             "in": "path",
-            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "description": "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -570,7 +570,7 @@
           {
             "name": "callId",
             "in": "path",
-            "description": "The call's SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`). Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
+            "description": "The call id: for an inbound call its SIP Call-ID (for hosted calls, the `call_id` the call app receives in `session:new`); for an outbound call the engine-minted `callId` returned by `POST /v1/calls`, which is also the app's `call_id`. Percent-encode it in the path: Call-IDs may contain `@` and `/`.",
             "required": true,
             "schema": {
               "type": "string"
@@ -653,7 +653,7 @@
           },
           "callId": {
             "type": "string",
-            "description": "The call's SIP Call-ID. For hosted calls, the `call_id` the call app receives in\n`session:new`. Percent-encode it when used in a path."
+            "description": "The call id. Inbound: the call's SIP Call-ID (for hosted calls, the `call_id` the call\napp receives in `session:new`). Outbound: the engine-minted id returned as `callId` by\n`POST /v1/calls`, also the app's `call_id`. Percent-encode it when used in a path."
           },
           "direction": {
             "type": "string",
@@ -741,7 +741,7 @@
           },
           "to": {
             "type": "string",
-            "description": "The callee, a `sip:` URI.",
+            "description": "The callee, a `sip:` URI without a `?headers` part. Direct mode (`OUTBOUND_TO_ALLOW`): the\nINVITE goes to the `to` host, which must be in `OUTBOUND_TO_ALLOW` (403 otherwise). Proxy\nmode (`OUTBOUND_PROXY_URI`): the INVITE goes to `sip:<user of to>@<proxy host:port>`; the\n`to` host is not used and destination filtering is the proxy's or SBC's job.",
             "example": "sip:+15551234567@carrier.example.com"
           }
         }

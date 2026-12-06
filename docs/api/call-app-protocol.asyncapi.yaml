@@ -107,9 +107,11 @@ components:
       description: |
         `call_status` is `trying`. `data.direction` is `inbound` (an INVITE arrived) or `outbound`
         (the engine placed the call with `POST /v1/calls` and the callee answered; `to` is then the
-        dialled target and `from` the requested caller id, empty when none was given).
-        `data.call_id` is the SIP Call-ID, the id the Calls REST API
-        uses for this call (`/v1/calls/{callId}`, percent-encoded).
+        requested `to` URI as given, `from` the requested `from` as given (empty when none was
+        given), and `originating_sip_ip` the `to` host when it is an IP literal, else `0.0.0.0`).
+        `data.call_id` is the id the Calls REST API uses for this call (`/v1/calls/{callId}`,
+        percent-encoded): inbound, the SIP Call-ID of the INVITE; outbound, the engine-minted id
+        that `POST /v1/calls` returned as `callId` (not the SIP Call-ID of the outbound INVITE).
         `application_sid` is the app URL with path and query removed (scheme, host, port).
         The ack data is the verb list.
 
@@ -152,13 +154,15 @@ components:
             data:
               call_sid: 0e9c4b7a-3f12-4a85-b6d0-18c7a5e2d9f3
               direction: outbound
-              from: <sip:engine@192.0.2.20>
-              to: <sip:+15551234567@192.0.2.30>
-              call_id: c2
+              from: '+15557654321'
+              to: sip:+15551234567@192.0.2.30
+              call_id: 9d4f2c1a-6b7e-4e08-a3c5-7f1b0d9e2a64
               call_status: trying
               account_sid: media-engine-dev
               originating_sip_ip: 192.0.2.30
               application_sid: ws://app.example.com:8100
+              sip:
+                headers: {}
     verbHook:
       name: verb:hook
       title: verb:hook

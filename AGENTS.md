@@ -33,7 +33,8 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
   `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
   `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
   (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
-  on when the proxy or the allowlist is set, direct mode with only the allowlist). An invalid `APP_ROUTES` or outbound value makes the engine refuse to start.
+  on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused). An invalid `APP_ROUTES`
+  or outbound value makes the engine refuse to start.
 
 ## Commands (all must pass; CI runs the same)
 
@@ -71,8 +72,8 @@ cargo deny check
 - Shutdown: SIGTERM drains for at most 10 s in total (compose `stop_grace_period: 15s`): new INVITEs and setups still
   waiting on the app get 503 (never 487, so the SBC fails them over), active calls get BYE. Hosted calls, anchored calls
   and fork legs drain concurrently inside the same 10 s: an anchor B still setting up C gets 503 and C is cancelled,
-  live anchored calls get BYE on B and C, fork targets get BYE, and those BYEs are awaited until the 10 s run out. If the
-  SIP stack stops by itself, active calls are hung up and the process exits non-zero.
+  live anchored calls get BYE on B and C, fork targets get BYE, outbound attempts still dialing are cancelled (CANCEL to
+  the callee), and those BYEs are awaited until the 10 s run out. If the SIP stack stops by itself, active calls are hung up and the process exits non-zero.
 - Audio: 20 ms packets, PCMU=0, PCMA=8, telephone-event 101 (rvoip hard-codes it: the SBC must normalise to PT 101), legs 8 kHz, stream rate from the action's `sampleRate` (16000 for voice-jev); playout buffer max 2 s, drop oldest.
 - Allocations (as measured, ADR 0002): rvoip's `AudioFrame` carries a `Vec<i16>`, so there is at least one heap allocation
   per 20 ms frame in each direction. Our bridge additionally boxes a future per poll and allocates a silence `Vec` per
@@ -118,7 +119,9 @@ names are configurable (`SIP_HDR_*`); see `docs/api/sip-headers.md` for the full
   labelled `caller` (from B) and `handler` (to the caller, from C); `mono` = one mixed stream.
 - Calls API: REST under `/v1/calls` (lookup by `?anchorId=`, hangup, forks, and `POST /v1/calls` to place an outbound call:
   `{to, from?, app, timeoutSecs?, headers?}` -> 201 `{callId, state:"dialing"}`; direct mode sends the INVITE to the `to` host
-  (must be in `OUTBOUND_TO_ALLOW`), proxy mode sends it to `OUTBOUND_PROXY_URI`; `session:new` `direction` is `outbound`;
+  (must be in `OUTBOUND_TO_ALLOW`), proxy mode sends it to `sip:<user of to>@<proxy host:port>` (`OUTBOUND_PROXY_URI`; the
+  `to` host is not used, destination filtering is the proxy's/SBC's job; `OUTBOUND_TO_ALLOW` with a proxy is a startup
+  error); `session:new` `direction` is `outbound` and its `call_id` is the `callId`;
   `tests/e2e/outbound_call.sh` is the end to end), bearer-authenticated; documented in
   `docs/api/openapi.json` and served with Swagger UI on the health port.
 - If UDP 5060 is taken on your machine, set `E2E_SIP_PORT` (for example `E2E_SIP_PORT=15060`).

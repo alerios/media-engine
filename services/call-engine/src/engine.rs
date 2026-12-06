@@ -693,9 +693,10 @@ impl Engine {
     /// Stop accepting (new INVITEs get 503), hang up active calls, wait up to `wait` in total.
     ///
     /// Hosted calls, anchored calls, fork legs and outbound attempts still dialing (their CANCELs
-    /// are sent) drain concurrently inside the same `wait`: new hosted INVITEs, anchor B legs and dial-ins get 503 at once; an anchor B still
-    /// setting up C gets 503 (C cancelled or hung up); live anchored calls get BYE on B and C;
-    /// fork legs get BYE when their call ends. All BYEs are awaited until `wait` runs out.
+    /// are sent) drain concurrently inside the same `wait`: new hosted INVITEs, anchor B legs and
+    /// dial-ins get 503 at once; an anchor B still setting up C gets 503 (C cancelled or hung up);
+    /// live anchored calls get BYE on B and C; fork legs get BYE when their call ends. All BYEs
+    /// are awaited until `wait` runs out.
     pub async fn shutdown(&self, wait: Duration) {
         self.draining
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -960,8 +961,9 @@ impl Engine {
             route_key: Some(req.app.clone()),
         };
         if self.svc.new_call(info).await.is_err() {
-            // The callee answered but the app will not take the call: BYE it. The service never
-            // tracked the call, so it reports no `completed` for it from here.
+            // The callee answered but the app will not take the call: BYE it. The service has
+            // already sent the app its one `completed` (if the app got `session:new`), so none
+            // is sent from here.
             parts.hangup.hangup().await;
             return self.dial_end(&ob, &id, Outcome::AppDeclined);
         }

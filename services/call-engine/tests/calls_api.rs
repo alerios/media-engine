@@ -881,6 +881,8 @@ async fn post_calls_rejects_injection_in_to_and_from() {
         r#"{"to":"sip:a@1.2.3.4>;x","app":"main"}"#.to_string(),
         r#"{"to":"sip:a@1.2.3.4\r\nX: y","app":"main"}"#.to_string(),
         r#"{"to":"sip:\"a@h","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4?X-Evil=1","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4;x?","app":"main"}"#.to_string(),
         format!(r#"{{"to":"{long}","app":"main"}}"#),
         format!(r#"{{"to":"sip:a@h","app":"main","from":"{long_from}"}}"#),
     ] {
