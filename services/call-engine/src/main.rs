@@ -68,6 +68,7 @@ async fn main() -> anyhow::Result<()> {
         .with_header_names(names.clone())
         .with_strip_prefixes(StripPrefixes::from_env())
         .with_trust(TrustedSources::from_env());
+    let outbound_on = outbound.is_some();
     if let Some(o) = outbound {
         engine = engine.with_outbound(o, voip.clone());
     }
@@ -127,7 +128,10 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 tracing::info!(entries = allow.len(), "REST WebSocket forks enabled");
             }
-            let api = api.with_ws_forks(allow, metrics.clone());
+            let mut api = api.with_ws_forks(allow, metrics.clone());
+            if outbound_on {
+                api = api.with_outbound(Arc::new(engine.clone()), (*names).clone());
+            }
             let bind: SocketAddr =
                 env_or("CALLS_API_BIND", calls_api::DEFAULT_BIND.parse().unwrap());
             calls_api::serve(bind, api);

@@ -18,6 +18,7 @@ fn openapi_lists_every_route() {
     assert_eq!(d["openapi"], "3.1.0");
     let want = [
         ("/v1/calls", "get"),
+        ("/v1/calls", "post"),
         ("/v1/calls/{callId}", "get"),
         ("/v1/calls/{callId}", "delete"),
         ("/v1/calls/{callId}/forks", "get"),

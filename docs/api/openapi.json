@@ -129,6 +129,102 @@
             "bearer": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "calls"
+        ],
+        "summary": "Place an outbound call.",
+        "description": "Starts dialing `to` and returns at once with the call id (`state` `dialing`). When the callee answers, the engine opens the app session for `app` (`direction` `outbound` in `session:new`). Poll `GET /v1/calls/{callId}` for the state, or hang up with `DELETE`. Outbound is on when `OUTBOUND_PROXY_URI` or `OUTBOUND_TO_ALLOW` is set.",
+        "operationId": "create_call",
+        "requestBody": {
+          "description": "The callee, the app and options. Unknown fields are refused. The body is at most 16 KiB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCall"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Dialing started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedCall"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad body, header or timeout (`invalid_request`), or `app` is not an `APP_ROUTES` key (`unknown_app`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`to` is not allowed by `OUTBOUND_TO_ALLOW` (`to_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Outbound calling is off (`outbound_disabled`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`OUTBOUND_MAX_CONCURRENT` reached (`too_many_calls`) or `OUTBOUND_CPS` exceeded (`rate_limited`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The engine is shutting down (`draining`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
       }
     },
     "/v1/calls/{callId}": {
@@ -541,6 +637,8 @@
         "required": [
           "callId",
           "kind",
+          "direction",
+          "state",
           "since",
           "legs",
           "forks"
@@ -556,6 +654,11 @@
           "callId": {
             "type": "string",
             "description": "The call's SIP Call-ID. For hosted calls, the `call_id` the call app receives in\n`session:new`. Percent-encode it when used in a path."
+          },
+          "direction": {
+            "type": "string",
+            "description": "`inbound` or `outbound` (placed with `POST /v1/calls`).",
+            "example": "inbound"
           },
           "forks": {
             "type": "array",
@@ -576,6 +679,11 @@
           "since": {
             "type": "string",
             "description": "RFC 3339, UTC."
+          },
+          "state": {
+            "type": "string",
+            "description": "`dialing`, `answered`, `completed` or `failed`. The last two are for finished outbound\ncalls, kept for a while. Hosted inbound and anchored calls are `answered`.",
+            "example": "answered"
           }
         }
       },
@@ -585,6 +693,76 @@
           "hosted",
           "anchored"
         ]
+      },
+      "CreateCall": {
+        "type": "object",
+        "description": "Body of `POST /v1/calls`.",
+        "required": [
+          "to",
+          "app"
+        ],
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "An `APP_ROUTES` key: the application that runs the call once it is answered.",
+            "example": "main"
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The caller identity the app sees as `from`.",
+            "example": "+15557654321"
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Extra INVITE headers: names start with `X-`, at most 10, values at most 256 bytes. The\nengine's own anchor, fork, fork-auth and handover headers are refused.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "timeoutSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long the callee may take to answer, 1 to 120 (default 30).",
+            "default": 30,
+            "maximum": 120,
+            "minimum": 1
+          },
+          "to": {
+            "type": "string",
+            "description": "The callee, a `sip:` URI.",
+            "example": "sip:+15551234567@carrier.example.com"
+          }
+        }
+      },
+      "CreatedCall": {
+        "type": "object",
+        "description": "Answer of `POST /v1/calls`.",
+        "required": [
+          "callId",
+          "state"
+        ],
+        "properties": {
+          "callId": {
+            "type": "string",
+            "description": "The new call's id: use it with `GET`/`DELETE /v1/calls/{callId}`."
+          },
+          "state": {
+            "type": "string",
+            "example": "dialing"
+          }
+        }
       },
       "Error": {
         "type": "object",
@@ -599,7 +777,7 @@
           },
           "error": {
             "type": "string",
-            "description": "`unauthorized`, `not_found`, `method_not_allowed`, `invalid_request`, `url_not_allowed`,\n`fork_unsupported` or `too_many_forks`."
+            "description": "`unauthorized`, `not_found`, `method_not_allowed`, `invalid_request`, `url_not_allowed`,\n`fork_unsupported`, `too_many_forks`, `outbound_disabled`, `unknown_app`, `draining`,\n`to_not_allowed`, `too_many_calls` or `rate_limited`."
           }
         }
       },
