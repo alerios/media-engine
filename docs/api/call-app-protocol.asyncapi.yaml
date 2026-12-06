@@ -119,8 +119,10 @@ components:
         `hangup` rejects the call with 480; the app then still receives `call:status` `completed`.
 
         Outbound: `data.sip.headers` carries the `headers` given to `POST /v1/calls`. The call is
-        already answered, so a first verb of `hangup`, a missing ack or an unreachable app ends it
-        with a BYE to the callee (there is no 480), and no `call:status` `completed` follows for it.
+        already answered, so when the engine rejects it (a first verb of `hangup`, no ack in time, an
+        app error) it sends a BYE to the callee instead of answering 480. The app still receives
+        one `call:status` `completed` once it has received `session:new`. An app that cannot be
+        reached never gets `session:new`, and so gets no `call:status`; the callee is hung up.
       payload:
         $ref: '#/components/schemas/envelope'
       examples:
