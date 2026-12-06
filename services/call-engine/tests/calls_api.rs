@@ -839,6 +839,9 @@ async fn post_calls_rejects_spoofing_headers() {
         r#"{"X-Handover-Seq":"1"}"#,
         r#"{"Authorization":"b"}"#,
         r#"{"Contact":"c"}"#,
+        r#"{"X-Anchor-Foo":"1"}"#,
+        r#"{"x-handover-bar":"1"}"#,
+        r#"{"X-A":"1","x-a":"2"}"#,
         r#"{"X-Ok":"line\r\nInjected: 1"}"#,
     ] {
         let body = format!(r#"{{"to":"sip:a@b","app":"main","headers":{h}}}"#);
@@ -864,4 +867,37 @@ async fn post_calls_disabled_without_dialer() {
     let (st, body) = post_call(addr, r#"{"to":"sip:a@b","app":"main"}"#).await;
     assert_eq!(st, 404);
     assert_eq!(error_code(&body), "outbound_disabled");
+}
+
+#[tokio::test]
+async fn post_calls_rejects_injection_in_to_and_from() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let long = format!("sip:{}@h", "a".repeat(260));
+    let long_from = "f".repeat(257);
+    for body in [
+        r#"{"to":"sip:a@h","app":"main","from":"a\r\nX: y"}"#.to_string(),
+        r#"{"to":"sip:a b@1.2.3.4","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4>;x","app":"main"}"#.to_string(),
+        r#"{"to":"sip:a@1.2.3.4\r\nX: y","app":"main"}"#.to_string(),
+        r#"{"to":"sip:\"a@h","app":"main"}"#.to_string(),
+        format!(r#"{{"to":"{long}","app":"main"}}"#),
+        format!(r#"{{"to":"sip:a@h","app":"main","from":"{long_from}"}}"#),
+    ] {
+        let (st, resp) = post_call(addr, &body).await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert_eq!(error_code(&resp), "invalid_request");
+    }
+    assert_eq!(d.calls(), 0);
+}
+
+#[tokio::test]
+async fn post_calls_rejects_oversized_body() {
+    let d = FakeDialer::new(Ok("c-1".into()));
+    let addr = serve_outbound(Some(d.clone())).await;
+    let pad = "x".repeat(17 * 1024);
+    let body = format!(r#"{{"to":"sip:a@b","app":"main","from":"{pad}"}}"#);
+    let (st, _) = post_call(addr, &body).await;
+    assert!(st == 413 || st == 400, "status {st}");
+    assert_eq!(d.calls(), 0);
 }

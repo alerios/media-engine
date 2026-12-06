@@ -20,7 +20,7 @@
 //! `not_found`), wrong methods (405 `method_not_allowed`) and undecodable path segments (400
 //! `invalid_request`), always after the token check. Times are RFC 3339 UTC.
 
-use crate::anchor_headers::HeaderNames;
+use crate::anchor_headers::{HeaderNames, StripPrefixes};
 use crate::directory::{CallDirectory, CallInfo, CallKind};
 use crate::forks::{ForkKind, ForkState, ForkTable};
 use crate::outbound::{OutboundDialer, OutboundRequest, PlaceError};
@@ -278,6 +278,8 @@ pub struct CallsApi {
     metrics: Arc<Metrics>,
     /// Outbound calling (`POST /v1/calls`): the dialer and the header names callers may not use.
     outbound: Option<(Arc<dyn OutboundDialer>, Arc<HeaderNames>)>,
+    /// Header-name prefixes callers of `POST /v1/calls` may not use (`UNTRUSTED_STRIP_PREFIXES`).
+    strip: Arc<StripPrefixes>,
 }
 
 /// Recommended minimum length of `CALLS_API_TOKEN` in bytes; shorter tokens get a start-up warning.
@@ -317,6 +319,7 @@ impl CallsApi {
             fork_urls: Arc::new(UrlAllowlist::default()),
             metrics: Arc::new(Metrics::default()),
             outbound: None,
+            strip: Arc::new(StripPrefixes::default()),
         })
     }
 
@@ -333,6 +336,12 @@ impl CallsApi {
     /// `headers` are the engine's configured SIP header names; callers may not set them.
     pub fn with_outbound(mut self, dialer: Arc<dyn OutboundDialer>, headers: HeaderNames) -> Self {
         self.outbound = Some((dialer, Arc::new(headers)));
+        self
+    }
+
+    /// The header-name prefixes `POST /v1/calls` refuses (default: the engine's defaults).
+    pub fn with_strip_prefixes(mut self, strip: StripPrefixes) -> Self {
+        self.strip = Arc::new(strip);
         self
     }
 
@@ -531,7 +540,7 @@ async fn create_call(State(api): State<CallsApi>, body: Result<Bytes, BytesRejec
     let Ok(body) = body else {
         return invalid("the body could not be read (at most 16 KiB)");
     };
-    let req = match parse_create(&body, names) {
+    let req = match parse_create(&body, names, &api.strip) {
         Ok(r) => r,
         Err(d) => return invalid(&d),
     };
@@ -587,12 +596,17 @@ fn place_error(e: PlaceError) -> Response {
     }
 }
 
+const MAX_URI: usize = 256;
 const MAX_HEADERS: usize = 10;
 const MAX_HEADER_VALUE: usize = 256;
 
 /// The request body as an [`OutboundRequest`]. Errors are the `detail` text (never the header
 /// values).
-fn parse_create(body: &[u8], names: &HeaderNames) -> Result<OutboundRequest, String> {
+fn parse_create(
+    body: &[u8],
+    names: &HeaderNames,
+    strip: &StripPrefixes,
+) -> Result<OutboundRequest, String> {
     let v: Value = serde_json::from_slice(body).map_err(|_| "body is not valid JSON")?;
     let o = v.as_object().ok_or("body must be a JSON object")?;
     if let Some(k) = o
@@ -609,11 +623,24 @@ fn parse_create(body: &[u8], names: &HeaderNames) -> Result<OutboundRequest, Str
         }
     };
     let to = text("to")?.ok_or("`to` is required")?;
+    if to.len() > MAX_URI
+        || to
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+    {
+        return Err("`to` is too long or has spaces, control characters, `<`, `>` or `\"`".into());
+    }
     if !to.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("sip:")) {
         return Err("`to` must be a sip: URI".into());
     }
     let app = text("app")?.ok_or("`app` is required")?;
     let from = text("from")?;
+    if from
+        .as_ref()
+        .is_some_and(|f| f.len() > MAX_URI || f.chars().any(char::is_control))
+    {
+        return Err("`from` is too long or has control characters".into());
+    }
     let timeout = match o.get("timeoutSecs") {
         None | Some(Value::Null) => OutboundRequest::DEFAULT_TIMEOUT,
         Some(t) => match t.as_u64() {
@@ -625,7 +652,7 @@ fn parse_create(body: &[u8], names: &HeaderNames) -> Result<OutboundRequest, Str
     };
     let headers = match o.get("headers") {
         None | Some(Value::Null) => vec![],
-        Some(Value::Object(m)) => check_headers(m, names)?,
+        Some(Value::Object(m)) => check_headers(m, names, strip)?,
         _ => return Err("`headers` must be an object of strings".into()),
     };
     Ok(OutboundRequest {
@@ -641,6 +668,7 @@ fn parse_create(body: &[u8], names: &HeaderNames) -> Result<OutboundRequest, Str
 fn check_headers(
     m: &serde_json::Map<String, Value>,
     n: &HeaderNames,
+    strip: &StripPrefixes,
 ) -> Result<Vec<(String, String)>, String> {
     if m.len() > MAX_HEADERS {
         return Err(format!("at most {MAX_HEADERS} headers"));
@@ -666,7 +694,13 @@ fn check_headers(
         if !token || !x {
             return Err("header names must be tokens starting with `X-`".into());
         }
-        if reserved.iter().any(|r| r.eq_ignore_ascii_case(k)) {
+        let lk = k.to_ascii_lowercase();
+        if reserved.iter().any(|r| r.eq_ignore_ascii_case(k))
+            || strip
+                .0
+                .iter()
+                .any(|p| lk.starts_with(&p.to_ascii_lowercase()))
+        {
             return Err(format!("header `{k}` is reserved by the engine"));
         }
         let Value::String(v) = v else {
@@ -676,6 +710,12 @@ fn check_headers(
             return Err(format!(
                 "header `{k}` value is too long or has control characters"
             ));
+        }
+        if out
+            .iter()
+            .any(|(o, _): &(String, String)| o.eq_ignore_ascii_case(k))
+        {
+            return Err(format!("header `{k}` is given twice"));
         }
         out.push((k.clone(), v.clone()));
     }

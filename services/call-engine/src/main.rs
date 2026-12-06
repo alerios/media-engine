@@ -130,7 +130,9 @@ async fn main() -> anyhow::Result<()> {
             }
             let mut api = api.with_ws_forks(allow, metrics.clone());
             if outbound_on {
-                api = api.with_outbound(Arc::new(engine.clone()), (*names).clone());
+                api = api
+                    .with_outbound(Arc::new(engine.clone()), (*names).clone())
+                    .with_strip_prefixes(StripPrefixes::from_env());
             }
             let bind: SocketAddr =
                 env_or("CALLS_API_BIND", calls_api::DEFAULT_BIND.parse().unwrap());
