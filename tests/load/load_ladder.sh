@@ -45,7 +45,7 @@ while [ $# -gt 0 ]; do
     --stop-at-first-fail) STOP_FIRST=1 ;;
     --no-stop-at-first-fail) STOP_FIRST=0 ;;
     --pass) PASS_NO="${2:?--pass needs 1 or 2}"; shift ;;
-    -h|--help) sed -n 2,36p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,35p "$0"; exit 0 ;;
     --*) echo "unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
