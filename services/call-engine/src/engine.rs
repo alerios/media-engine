@@ -442,7 +442,38 @@ impl Slot {
     }
 }
 
-struct Control(Arc<Slots>);
+/// The engine VAD pool, set once at startup (`Engine::with_vad_pool`); empty = VAD not offered.
+type VadCell = Arc<std::sync::OnceLock<Arc<engine_vad::VadPool>>>;
+
+struct Control(Arc<Slots>, VadCell);
+
+/// The stream config for a `listen` action. `capabilities` is present only when the action asked
+/// for `vad` or `maxBufferMs`; `vad` is on only when the pool exists.
+pub fn listen_config(
+    l: &ListenAction,
+    url: url::Url,
+    metadata: Value,
+    pool_present: bool,
+) -> ListenConfig {
+    let max_buffer_ms = if l.bidirectional.enabled {
+        l.bidirectional.max_buffer_ms.unwrap_or(2000)
+    } else {
+        2000
+    };
+    let vad_on = l.vad.is_some() && pool_present;
+    let asked = l.vad.is_some() || l.bidirectional.max_buffer_ms.is_some();
+    ListenConfig {
+        url,
+        sample_rate: l.sample_rate,
+        bidirectional: l.bidirectional.enabled,
+        metadata,
+        max_buffer_ms,
+        capabilities: asked.then(
+            || serde_json::json!({"vad": vad_on, "marks": true, "maxBufferMs": max_buffer_ms}),
+        ),
+        vad_params: if vad_on { l.vad.clone() } else { None },
+    }
+}
 
 impl CallControl for Control {
     fn start_stream<'a>(
@@ -466,15 +497,7 @@ impl CallControl for Control {
             let meta = Value::Object(l.metadata.clone());
             bridge.set_suppress_dtmf(!l.pass_dtmf);
             bridge
-                .start_stream(ListenConfig {
-                    url,
-                    sample_rate: l.sample_rate,
-                    bidirectional: l.bidirectional.enabled,
-                    metadata: meta,
-                    max_buffer_ms: 2000,
-                    capabilities: None,
-                    vad_params: None,
-                })
+                .start_stream(listen_config(l, url, meta, self.1.get().is_some()))
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -523,6 +546,8 @@ pub struct Engine {
     strip: StripPrefixes,
     /// Outbound calling (`OUTBOUND_*`); `None` = off.
     outbound: Option<Arc<Outbound>>,
+    /// Engine VAD pool for hosted listen streams (`VAD_MODEL_PATH`); unset = not offered.
+    vad: VadCell,
 }
 
 impl Engine {
@@ -556,8 +581,14 @@ impl Engine {
         ] {
             metrics.register_counter(n);
         }
+        crate::vad::register_metrics(&metrics);
         let slots = Arc::new(Slots::default());
-        let svc = CallService::new(cfg, metrics.clone(), Arc::new(Control(slots.clone())));
+        let vad: VadCell = Arc::default();
+        let svc = CallService::new(
+            cfg,
+            metrics.clone(),
+            Arc::new(Control(slots.clone(), vad.clone())),
+        );
         Engine {
             svc,
             slots,
@@ -570,7 +601,17 @@ impl Engine {
             names: Arc::new(HeaderNames::default()),
             strip: StripPrefixes::default(),
             outbound: None,
+            vad,
         }
+    }
+
+    /// Offer engine VAD on hosted `listen` streams (call once, before serving). Starts the sync of
+    /// the pool's counters into `/metrics`; needs a tokio runtime.
+    pub fn with_vad_pool(self, pool: Arc<engine_vad::VadPool>) -> Engine {
+        if self.vad.set(pool.clone()).is_ok() {
+            crate::vad::spawn_stats_sync(pool, self.metrics.clone());
+        }
+        self
     }
 
     /// Enable outbound calling: [`OutboundDialer::place`] originates through `orig`, then runs the
@@ -894,7 +935,14 @@ impl Engine {
             hangup,
             media,
         } = acc;
-        let bridge = bridge::spawn(io, BridgeConfig::default(), self.metrics.clone());
+        let bridge = bridge::spawn(
+            io,
+            BridgeConfig {
+                vad_pool: self.vad.get().cloned(),
+                ..Default::default()
+            },
+            self.metrics.clone(),
+        );
         let events = bridge.events();
         let (slot, hangup_requested) = self.slots.finish_accept(&id, |since| Slot {
             bridge: tokio::sync::Mutex::new(Some(bridge)),
@@ -1225,5 +1273,62 @@ impl CallDirectory for EngineDirectory {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod listen_config_tests {
+    use super::*;
+
+    fn action(vad: bool, bidi: bool, max_buffer: Option<u32>) -> ListenAction {
+        let mut v = serde_json::json!({
+            "verb": "listen", "url": "ws://x/y", "sampleRate": 16000,
+            "bidirectionalAudio": {"enabled": bidi}
+        });
+        if let Some(m) = max_buffer {
+            v["bidirectionalAudio"]["maxBufferMs"] = m.into();
+        }
+        if vad {
+            v["vad"] = serde_json::json!({"enabled": true});
+        }
+        match engine_calls::actions::parse_actions(&v).remove(0) {
+            engine_calls::actions::Action::Listen(l) => l,
+            _ => panic!("not a listen"),
+        }
+    }
+
+    fn cfg(l: &ListenAction, pool: bool) -> ListenConfig {
+        listen_config(l, "ws://x/y".parse().unwrap(), Value::Null, pool)
+    }
+
+    #[test]
+    fn plain_listen_is_unchanged() {
+        let c = cfg(&action(false, true, None), true);
+        assert!(c.capabilities.is_none() && c.vad_params.is_none());
+        assert_eq!(c.max_buffer_ms, 2000);
+    }
+
+    #[test]
+    fn vad_capability_follows_the_pool() {
+        let l = action(true, false, None);
+        let c = cfg(&l, true);
+        assert_eq!(
+            c.capabilities.unwrap(),
+            serde_json::json!({"vad": true, "marks": true, "maxBufferMs": 2000})
+        );
+        assert!(c.vad_params.is_some());
+        let c = cfg(&l, false);
+        assert_eq!(c.capabilities.unwrap()["vad"], false);
+        assert!(c.vad_params.is_none());
+    }
+
+    #[test]
+    fn max_buffer_applies_only_when_bidirectional() {
+        let c = cfg(&action(false, true, Some(60000)), false);
+        assert_eq!(c.max_buffer_ms, 60000);
+        assert_eq!(c.capabilities.unwrap()["maxBufferMs"], 60000);
+        let c = cfg(&action(false, false, Some(60000)), false);
+        assert_eq!(c.max_buffer_ms, 2000);
+        assert_eq!(c.capabilities.unwrap()["maxBufferMs"], 2000);
     }
 }

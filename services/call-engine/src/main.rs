@@ -59,6 +59,12 @@ async fn main() -> anyhow::Result<()> {
         rtp_timeout_secs = vcfg.rtp_timeout_secs,
         "SIP/RTP"
     );
+    let vad_cfg = call_engine::vad::VadConfig::from_env()
+        .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
+    // Loading the model takes about 2 s per thread: keep it off the async workers.
+    let vad_pool = tokio::task::spawn_blocking(move || call_engine::vad::start_pool(&vad_cfg))
+        .await
+        .map_err(|e| anyhow::anyhow!("VAD startup task failed: {e}"))?;
     let media_watch = MediaWatch::from_secs(vcfg.rtp_timeout_secs);
     let voip = Arc::new(Voip::start(vcfg).await?);
     // Anchor/fork/handover headers reach hosted apps only from ANCHOR_TRUSTED_SOURCES.
@@ -68,6 +74,9 @@ async fn main() -> anyhow::Result<()> {
         .with_header_names(names.clone())
         .with_strip_prefixes(StripPrefixes::from_env())
         .with_trust(TrustedSources::from_env());
+    if let Some(pool) = vad_pool {
+        engine = engine.with_vad_pool(pool);
+    }
     let outbound_on = outbound.is_some();
     if let Some(o) = outbound {
         engine = engine.with_outbound(o, voip.clone());

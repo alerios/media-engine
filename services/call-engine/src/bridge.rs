@@ -22,6 +22,7 @@ use engine_media::resample::Resampler;
 use engine_stream::listen::{
     CloseInfo, ListenConfig, ListenStream, WRITE_TIMEOUT, connect_with_write_timeout,
 };
+use engine_vad::{Detector, VadEvent, VadParams, VadPool, VadSlot, VadUpdate};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +64,8 @@ pub struct BridgeConfig {
     pub suppress_dtmf: bool,
     /// Per-send timeout towards the application (tests use a short or long one).
     pub write_timeout: Duration,
+    /// The engine VAD pool (`VAD_MODEL_PATH`); `None` = streams are continuous even if VAD was asked for.
+    pub vad_pool: Option<Arc<VadPool>>,
 }
 
 impl Default for BridgeConfig {
@@ -70,6 +73,7 @@ impl Default for BridgeConfig {
         Self {
             suppress_dtmf: false,
             write_timeout: WRITE_TIMEOUT,
+            vad_pool: None,
         }
     }
 }
@@ -149,8 +153,36 @@ impl BridgeHandle {
     }
 }
 
+/// Engine VAD for one stream. The detector and its pool slot live and die together, so a chunk in
+/// flight can never outlive the detector waiting for it (a restart drops both).
+struct VadState {
+    det: Detector,
+    slot: VadSlot,
+    updates: mpsc::UnboundedReceiver<VadUpdate>,
+    metrics: Arc<Metrics>,
+}
+
+impl Drop for VadState {
+    fn drop(&mut self) {
+        self.metrics.gauge_dec("vad_streams_active");
+    }
+}
+
+impl VadState {
+    /// Hand the detector's next chunk (if it wants one) to the pool.
+    fn submit(&mut self) {
+        if let Some((g, chunk)) = self.det.next_for_inference() {
+            self.slot.submit(g, chunk);
+        }
+    }
+}
+
 struct Active {
     stream: ListenStream,
+    vad: Option<VadState>,
+    marks_seen: u64,
+    invalid_seen: u64,
+    overflow_seen: u64,
     up: Option<Resampler>,
     down: Option<Resampler>,
     frame: usize,
@@ -162,10 +194,31 @@ struct Active {
 }
 
 impl Active {
-    fn new(stream: ListenStream, rate: u32) -> Self {
+    fn new(
+        mut stream: ListenStream,
+        rate: u32,
+        vad: Option<(&VadPool, VadParams)>,
+        metrics: &Arc<Metrics>,
+    ) -> Self {
         let resample = rate != CALL_RATE;
+        let vad = vad.map(|(pool, params)| {
+            metrics.gauge_inc("vad_streams_active");
+            // The receiver moves into VadState so the select! can poll it next to the stream's
+            // close signal (both would otherwise borrow the stream).
+            let updates = std::mem::replace(stream.vad_updates(), mpsc::unbounded_channel().1);
+            VadState {
+                det: Detector::new(params),
+                slot: pool.open(),
+                updates,
+                metrics: metrics.clone(),
+            }
+        });
         Self {
             stream,
+            vad,
+            marks_seen: 0,
+            invalid_seen: 0,
+            overflow_seen: 0,
             up: resample.then(|| Resampler::new(CALL_RATE, rate, 20)),
             down: resample.then(|| Resampler::new(rate, CALL_RATE, 20)),
             frame: (rate / 50) as usize,
@@ -182,10 +235,64 @@ impl Active {
             Some(r) => r.process(pcm, &mut self.up_buf),
             None => self.up_buf.extend_from_slice(pcm),
         }
+        if let Some(v) = &mut self.vad {
+            // Engine VAD: no continuous audio goes to the app, the detector gets the same
+            // 16 kHz samples the stream would have carried.
+            v.det.push(&self.up_buf);
+            self.up_buf.clear();
+            let skipped = v.det.skip_backlog();
+            if skipped > 0 {
+                metrics.add("vad_chunks_skipped_total", skipped as u64);
+            }
+            v.submit();
+            return;
+        }
         while self.up_buf.len() >= self.frame {
             let f: Vec<i16> = self.up_buf.drain(..self.frame).collect();
             self.stream.send_audio(&f);
             metrics.inc("stream_frames_out_total");
+        }
+    }
+
+    fn on_prob(&mut self, generation: u64, prob: f32, metrics: &Metrics) {
+        let Some(v) = &mut self.vad else { return };
+        let events = v.det.on_prob(generation, prob);
+        v.submit();
+        self.emit(events, metrics);
+    }
+
+    fn on_update(&mut self, u: VadUpdate, metrics: &Metrics) {
+        let Some(v) = &mut self.vad else { return };
+        let events = v.det.apply(&u);
+        v.submit();
+        self.emit(events, metrics);
+    }
+
+    fn emit(&self, events: Vec<VadEvent>, metrics: &Metrics) {
+        for e in events {
+            match e {
+                VadEvent::SpeechStart { ms } => self
+                    .stream
+                    .send_event(serde_json::json!({"event":"vad","type":"speechStart","ms":ms})),
+                VadEvent::Speaking { ms } => self
+                    .stream
+                    .send_event(serde_json::json!({"event":"vad","type":"speaking","ms":ms})),
+                VadEvent::SpeechEnd {
+                    reason,
+                    ms,
+                    duration_ms,
+                    audio,
+                } => {
+                    self.stream.send_utterance(
+                        serde_json::json!({
+                            "event": "vad", "type": "speechEnd", "reason": reason.as_str(),
+                            "ms": ms, "durationMs": duration_ms, "bytes": audio.len() * 2,
+                        }),
+                        &audio,
+                    );
+                    metrics.inc("vad_utterances_total");
+                }
+            }
         }
     }
 
@@ -223,6 +330,21 @@ impl Active {
             );
             self.send_dropped_seen = s;
         }
+        let m = self.stream.marks_sent();
+        if m > self.marks_seen {
+            metrics.add("stream_marks_total", m - self.marks_seen);
+            self.marks_seen = m;
+        }
+        let i = self.stream.control_invalid();
+        if i > self.invalid_seen {
+            metrics.add("stream_control_invalid_total", i - self.invalid_seen);
+            self.invalid_seen = i;
+        }
+        let o = self.stream.event_overflows();
+        if o > self.overflow_seen {
+            metrics.add("vad_queue_overflow_total", o - self.overflow_seen);
+            self.overflow_seen = o;
+        }
         let k = self.stream.kill_audio_frames();
         if k > self.kill_seen {
             metrics.add("stream_kill_audio_total", k - self.kill_seen);
@@ -231,7 +353,7 @@ impl Active {
     }
 }
 
-type Connected = (u64, u32, Result<ListenStream>);
+type Connected = (u64, u32, Option<VadParams>, Result<ListenStream>);
 
 /// Event delivery that never blocks the bridge. A `StreamClosed` that finds the
 /// queue full is held and retried; a DTMF that does is dropped and counted.
@@ -262,10 +384,38 @@ impl Emitter {
     }
 }
 
-async fn closed_of(active: &Option<Active>) -> CloseInfo {
-    match active {
-        Some(a) => a.stream.closed().await,
-        None => std::future::pending().await,
+enum ActiveEvent {
+    Closed(CloseInfo),
+    Prob(u64, f32),
+    Update(VadUpdate),
+}
+
+/// The next thing the active stream has to say: it closed, the pool answered, or the app sent a
+/// VAD control. One future so the stream's immutable and mutable borrows stay in one place.
+async fn active_event(active: &mut Option<Active>) -> ActiveEvent {
+    let Some(a) = active else {
+        return std::future::pending().await;
+    };
+    let Active { stream, vad, .. } = a;
+    tokio::select! {
+        info = stream.closed() => ActiveEvent::Closed(info),
+        ev = vad_next(vad) => ev,
+    }
+}
+
+async fn vad_next(vad: &mut Option<VadState>) -> ActiveEvent {
+    let Some(v) = vad else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        r = v.slot.results().recv() => match r {
+            Some((g, p)) => ActiveEvent::Prob(g, p),
+            None => std::future::pending().await,
+        },
+        u = v.updates.recv() => match u {
+            Some(u) => ActiveEvent::Update(u),
+            None => std::future::pending().await,
+        },
     }
 }
 
@@ -299,15 +449,18 @@ async fn run(
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => match cmd {
-                Some(Cmd::StartStream(lc)) => {
+                Some(Cmd::StartStream(mut lc)) => {
                     if let Some(c) = connecting.take() { c.abort(); }
                     active = None;
                     generation += 1;
                     let (g, rate, tx) = (generation, lc.sample_rate, conn_tx.clone());
+                    // Engine VAD only when the action asked for it AND the pool exists.
+                    let vp = lc.vad_params.clone().filter(|_| cfg.vad_pool.is_some());
+                    lc.vad_params = vp.clone();
                     let wt = cfg.write_timeout;
                     connecting = Some(tokio::spawn(async move {
                         let r = connect_with_write_timeout(*lc, wt).await;
-                        let _ = tx.send((g, rate, r)).await;
+                        let _ = tx.send((g, rate, vp, r)).await;
                     }));
                 }
                 Some(Cmd::StopStream) => {
@@ -317,11 +470,14 @@ async fn run(
                 }
                 Some(Cmd::Close) | None => break,
             },
-            Some((g, rate, res)) = conn_rx.recv() => {
+            Some((g, rate, vp, res)) = conn_rx.recv() => {
                 if g != generation { continue; }
                 connecting = None;
                 match res {
-                    Ok(stream) => active = Some(Active::new(stream, rate)),
+                    Ok(stream) => {
+                        let vad = cfg.vad_pool.as_deref().zip(vp);
+                        active = Some(Active::new(stream, rate, vad, &metrics));
+                    }
                     Err(e) => emitter.emit(
                         BridgeEvent::StreamClosed { code: 0, reason: format!("{e:#}") },
                         &metrics,
@@ -364,14 +520,22 @@ async fn run(
                     metrics.inc(name);
                 }
             }
-            info = closed_of(&active) => {
-                if let Some(mut a) = active.take() {
-                    a.sync_drops(&metrics);
+            ev = active_event(&mut active) => match ev {
+                ActiveEvent::Closed(info) => {
+                    if let Some(mut a) = active.take() {
+                        a.sync_drops(&metrics);
+                    }
+                    emitter.emit(BridgeEvent::StreamClosed {
+                        code: info.code.unwrap_or(0),
+                        reason: info.reason,
+                    }, &metrics);
                 }
-                emitter.emit(BridgeEvent::StreamClosed {
-                    code: info.code.unwrap_or(0),
-                    reason: info.reason,
-                }, &metrics);
+                ActiveEvent::Prob(g, p) => {
+                    if let Some(a) = &mut active { a.on_prob(g, p, &metrics); }
+                }
+                ActiveEvent::Update(u) => {
+                    if let Some(a) = &mut active { a.on_update(u, &metrics); }
+                }
             }
         }
     }

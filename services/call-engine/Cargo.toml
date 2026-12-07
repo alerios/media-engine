@@ -13,6 +13,7 @@ engine-calls.workspace = true
 engine-common.workspace = true
 engine-media.workspace = true
 engine-stream.workspace = true
+engine-vad.workspace = true
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 anyhow = { workspace = true }
