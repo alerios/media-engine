@@ -664,3 +664,27 @@ async fn kill_with_32_marks_keeps_stream_open() {
     }
     assert_eq!(c.event_overflows(), 0);
 }
+
+#[tokio::test]
+async fn dropped_stream_stops_draining_queued_events() {
+    let mut s = server().await;
+    let c = client(&s).await;
+    recv(&mut s).await;
+    // current_thread runtime: the writer cannot run during this loop, so 60 events queue up.
+    for i in 0..60 {
+        c.send_event(json!({"event":"vad","type":"speaking","ms":i}));
+    }
+    drop(c);
+    let mut events = 0;
+    loop {
+        match recv(&mut s).await {
+            Message::Text(_) => events += 1,
+            Message::Close(Some(f)) => {
+                assert_eq!(u16::from(f.code), 1000);
+                break;
+            }
+            m => panic!("unexpected {m:?}"),
+        }
+    }
+    assert_eq!(events, 0, "events sent after the stream was dropped");
+}

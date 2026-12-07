@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use engine_vad::{VadParams, VadUpdate};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, watch};
@@ -160,6 +160,8 @@ pub struct ListenStream {
     dtmf: Arc<Mutex<VecDeque<String>>>,
     wake: Arc<Notify>,
     shutdown: Arc<Notify>,
+    /// Set on drop so the writer stops draining queued events at once.
+    stopping: Arc<AtomicBool>,
     closed_rx: watch::Receiver<Option<CloseInfo>>,
     kill_audio: Arc<AtomicU64>,
     events: Arc<Events>,
@@ -285,6 +287,8 @@ pub async fn connect_with_write_timeout(
         closed_tx: closed_tx.clone(),
     });
     let shutdown = Arc::new(Notify::new());
+    let stopping = Arc::new(AtomicBool::new(false));
+    let w_stopping = stopping.clone();
 
     // Writer: DTMF first (priority), then audio; on shutdown/teardown sends Close(1000).
     let mut w_closed = closed_rx.clone();
@@ -298,6 +302,10 @@ pub async fn connect_with_write_timeout(
             loop {
                 if w_closed.borrow().is_some() {
                     graceful = false;
+                    break 'run;
+                }
+                // Dropped: do not keep sending up to 64 queued events; go straight to Close.
+                if w_stopping.load(Ordering::Acquire) {
                     break 'run;
                 }
                 let next = w_dtmf.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
@@ -477,6 +485,7 @@ pub async fn connect_with_write_timeout(
         dtmf,
         wake,
         shutdown,
+        stopping,
         closed_rx,
         kill_audio,
         events,
@@ -604,6 +613,7 @@ impl Drop for ListenStream {
     fn drop(&mut self) {
         // Best effort: the writer sends Close(1000) (bounded by CLOSE_GRACE) and exits on
         // its own; the reader is aborted immediately.
+        self.stopping.store(true, Ordering::Release);
         self.shutdown.notify_one();
         if let Some(reader) = self.tasks.first() {
             reader.abort();
