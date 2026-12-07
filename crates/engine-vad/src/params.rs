@@ -1,7 +1,7 @@
 //! Range checks for the `listen.vad` block (`VadParams`). The listen parser and any later
 //! per-turn update both use `validate_params`, so the limits live in one place.
 
-use crate::VadParams;
+use crate::{VadParams, VadUpdate};
 
 /// Checks every field against its allowed range (bounds inclusive). Values need not be
 /// multiples of the 32 ms chunk. `trailing_ms` may not exceed `end_silence_ms`.
@@ -25,6 +25,27 @@ pub fn validate_params(p: &VadParams) -> Result<(), String> {
     Ok(())
 }
 
+/// `current` with the numbers of `u` replacing the per-call values (`armed` and `reset` carry no numbers).
+pub fn merge_update(current: &VadParams, u: &VadUpdate) -> VadParams {
+    let mut p = current.clone();
+    if let Some(v) = u.end_silence_ms {
+        p.end_silence_ms = v;
+    }
+    if let Some(v) = u.max_utterance_ms {
+        p.max_utterance_ms = v;
+    }
+    if let Some(v) = u.trailing_ms {
+        p.trailing_ms = v;
+    }
+    p
+}
+
+/// Validates a partial per-turn update against the params in force: the numbers are merged into a
+/// copy of `current` and the result must pass [`validate_params`].
+pub fn validate_update(u: &VadUpdate, current: &VadParams) -> Result<(), String> {
+    validate_params(&merge_update(current, u))
+}
+
 fn check_range(name: &str, value: u32, lo: u32, hi: u32) -> Result<(), String> {
     if (lo..=hi).contains(&value) {
         Ok(())
@@ -35,8 +56,47 @@ fn check_range(name: &str, value: u32, lo: u32, hi: u32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_params;
-    use crate::VadParams;
+    use super::{merge_update, validate_params, validate_update};
+    use crate::{VadParams, VadUpdate};
+
+    #[test]
+    fn update_is_validated_against_the_merged_params() {
+        let cur = VadParams::default(); // endSilence 600, trailing 600
+        let ok = |u: VadUpdate| validate_update(&u, &cur).is_ok();
+        assert!(ok(VadUpdate::default()));
+        assert!(ok(VadUpdate {
+            armed: Some(false),
+            reset: true,
+            ..Default::default()
+        }));
+        assert!(ok(VadUpdate {
+            end_silence_ms: Some(0),
+            trailing_ms: Some(0),
+            ..Default::default()
+        }));
+        // Lowering endSilence alone leaves trailing 600 above it.
+        assert!(!ok(VadUpdate {
+            end_silence_ms: Some(300),
+            ..Default::default()
+        }));
+        assert!(!ok(VadUpdate {
+            max_utterance_ms: Some(499),
+            ..Default::default()
+        }));
+        assert!(!ok(VadUpdate {
+            end_silence_ms: Some(16),
+            trailing_ms: Some(0),
+            ..Default::default()
+        }));
+        let m = merge_update(
+            &cur,
+            &VadUpdate {
+                max_utterance_ms: Some(1000),
+                ..Default::default()
+            },
+        );
+        assert_eq!((m.max_utterance_ms, m.end_silence_ms), (1000, 600));
+    }
 
     fn with(f: impl FnOnce(&mut VadParams)) -> VadParams {
         let mut p = VadParams::default();

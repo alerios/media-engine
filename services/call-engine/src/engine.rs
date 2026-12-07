@@ -471,6 +471,9 @@ impl CallControl for Control {
                     sample_rate: l.sample_rate,
                     bidirectional: l.bidirectional.enabled,
                     metadata: meta,
+                    max_buffer_ms: 2000,
+                    capabilities: None,
+                    vad_params: None,
                 })
                 .await
                 .map_err(|e| e.to_string())

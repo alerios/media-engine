@@ -144,6 +144,9 @@ fn lcfg(url: &str, rate: u32) -> ListenConfig {
         sample_rate: rate,
         bidirectional: true,
         metadata: serde_json::json!({}),
+        max_buffer_ms: 2000,
+        capabilities: None,
+        vad_params: None,
     }
 }
 

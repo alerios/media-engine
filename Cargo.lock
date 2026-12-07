@@ -996,6 +996,7 @@ name = "engine-stream"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "engine-vad",
  "futures-util",
  "serde_json",
  "thiserror",
