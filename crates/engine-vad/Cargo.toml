@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 tract-onnx.workspace = true
 
 [dev-dependencies]

@@ -11,6 +11,7 @@ enum Mode {
     EchoState,
     FirstInput,
     FailOnce,
+    PanicOnce,
     Slow,
 }
 
@@ -50,6 +51,13 @@ impl Model for Fake {
                     anyhow::bail!("boom");
                 }
                 Ok(vec![0.7; batch])
+            }
+            Mode::PanicOnce => {
+                if !self.failed {
+                    self.failed = true;
+                    panic!("model panic (expected in test)");
+                }
+                Ok(vec![0.6; batch])
             }
             Mode::Slow => {
                 std::thread::sleep(Duration::from_millis(5));
@@ -204,4 +212,15 @@ async fn grid_does_not_drift() {
         got.abs_diff(want) <= Duration::from_millis(16),
         "{got:?} vs {want:?}"
     );
+}
+
+#[tokio::test]
+async fn model_panic_answers_zero_counts_and_thread_survives() {
+    let (pool, _, _) = pool(Mode::PanicOnce, 1);
+    let mut a = pool.open();
+    a.submit(1, chunk(0.5));
+    assert_eq!(next(&mut a).await, (1, 0.0));
+    assert_eq!(pool.stats().errors, 1);
+    a.submit(1, chunk(0.5));
+    assert_eq!(next(&mut a).await, (1, 0.6));
 }

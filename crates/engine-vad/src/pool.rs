@@ -241,9 +241,27 @@ fn run_batch(
     }
     counters.batches.fetch_add(1, Ordering::Relaxed);
     counters.chunks.fetch_add(n as u64, Ordering::Relaxed);
-    let probs = match model.run(&input, &mut state, n) {
-        Ok(p) if p.len() == n => Some(p),
-        _ => None,
+    // A panicking model must not kill the thread (and with it every slot on it): same as an error.
+    let probs = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        model.run(&input, &mut state, n)
+    })) {
+        Ok(Ok(p)) if p.len() == n => Some(p),
+        Ok(Ok(p)) => {
+            tracing::error!(
+                rows = n,
+                got = p.len(),
+                "VAD model returned the wrong number of probabilities"
+            );
+            None
+        }
+        Ok(Err(e)) => {
+            tracing::error!(rows = n, error = %e, "VAD model run failed");
+            None
+        }
+        Err(_) => {
+            tracing::error!(rows = n, "VAD model panicked");
+            None
+        }
     };
     if probs.is_none() {
         counters.errors.fetch_add(n as u64, Ordering::Relaxed);

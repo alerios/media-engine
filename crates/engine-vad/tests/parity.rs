@@ -15,6 +15,10 @@ fn model_path() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
+fn sox_available() -> bool {
+    Command::new("sox").arg("--version").output().is_ok()
+}
+
 fn caller_pcm(clip: &str) -> Vec<i16> {
     let wav = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../docs/demo/media/{clip}_stereo.wav"));
@@ -107,4 +111,51 @@ fn matches_voice_app_turn_detector() {
             }
         }
     }
+}
+
+/// One clip as a single row, and again as row 2 of a 3-row batch (noise in rows 1 and 3): the
+/// 4-bucket padding and the state slicing must not change the probabilities.
+#[test]
+fn batched_row_matches_single_row() {
+    let Some(path) = model_path() else {
+        eprintln!(
+            "skipping batch parity: no model (run scripts/fetch_vad_model.sh or set VAD_MODEL_PATH)"
+        );
+        return;
+    };
+    if !sox_available() {
+        eprintln!("skipping batch parity: sox not installed");
+        return;
+    }
+    let mut factory = load_tract(&path).unwrap();
+    let mut single = factory().unwrap();
+    let mut batched = factory().unwrap();
+    let pcm = caller_pcm("yes-book-it");
+    let mut seed = 12345u32;
+    let mut noise = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((seed >> 16) as f32 / 32768.0 - 1.0) * 0.3
+    };
+    let mut s1 = vec![0.0f32; 2 * 128];
+    let mut s3 = vec![0.0f32; 2 * 3 * 128];
+    let mut ctx = vec![0.0f32; 64];
+    let mut checked = 0;
+    for ch in pcm.as_chunks::<CHUNK>().0.iter().take(250) {
+        let chunk: Vec<f32> = ch.iter().map(|&x| f32::from(x) / 32768.0).collect();
+        let mut row = ctx.clone();
+        row.extend_from_slice(&chunk);
+        let p1 = single.run(&row, &mut s1, 1).unwrap()[0];
+        let mut input: Vec<f32> = (0..576).map(|_| noise()).collect();
+        input.extend_from_slice(&row);
+        input.extend((0..576).map(|_| noise()));
+        let p3 = batched.run(&input, &mut s3, 3).unwrap();
+        assert!(
+            (p1 - p3[1]).abs() < 1e-5,
+            "chunk {checked}: {p1} vs {}",
+            p3[1]
+        );
+        ctx.copy_from_slice(&chunk[CHUNK - 64..]);
+        checked += 1;
+    }
+    assert_eq!(checked, 250);
 }

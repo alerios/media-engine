@@ -15,8 +15,8 @@ type Plan = Arc<TypedRunnableModel>;
 /// zero-padded up to its bucket. The spike showed fixed shapes optimise fully in tract and the
 /// padding costs at most 2x on a tick; a symbolic batch dimension was not needed.
 struct Tract {
-    path: std::path::PathBuf,
-    plans: Vec<Option<Plan>>,
+    /// Plans for buckets 1, 2, 4 ... 256, all built up front.
+    plans: Vec<Plan>,
 }
 
 fn compile(path: &Path, batch: usize) -> anyhow::Result<Plan> {
@@ -33,12 +33,9 @@ impl Tract {
     /// Compiles every bucket (1..=256) up front so no tick ever compiles.
     fn new(path: &Path) -> anyhow::Result<Self> {
         let plans = (0..=8)
-            .map(|i| compile(path, 1usize << i).map(Some))
+            .map(|i| compile(path, 1usize << i))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        Ok(Tract {
-            path: path.to_path_buf(),
-            plans,
-        })
+        Ok(Tract { plans })
     }
 }
 
@@ -46,13 +43,11 @@ impl Model for Tract {
     fn run(&mut self, input: &[f32], state: &mut [f32], batch: usize) -> anyhow::Result<Vec<f32>> {
         let bucket = batch.next_power_of_two();
         let idx = bucket.trailing_zeros() as usize;
-        if self.plans.len() <= idx {
-            self.plans.resize_with(idx + 1, || None);
-        }
-        if self.plans[idx].is_none() {
-            self.plans[idx] = Some(compile(&self.path, bucket)?);
-        }
-        let plan = self.plans[idx].as_ref().context("plan")?;
+        anyhow::ensure!(
+            batch >= 1 && idx < self.plans.len(),
+            "unsupported batch {batch}"
+        );
+        let plan = &self.plans[idx];
         // Pad rows to the bucket; state layout is [2, batch, 128].
         let mut x = input.to_vec();
         x.resize(bucket * 576, 0.0);
