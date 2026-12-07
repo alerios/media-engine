@@ -6,6 +6,9 @@ against the plan's pass criteria and emit a markdown table and JSON. Standard li
 
 Exit code 0 when every step passes, 1 when any step fails (or has missing data), 2 on usage errors.
 Step directory layout: step-<N>/{meta.json, metrics/<svc>.{before,after}.prom, procs.tsv, pidstat.txt, calls/*.json}.
+voice-app may run as W worker processes: then metrics/voice-app.<k>.{before,after}.prom (k = 0..W-1) are summed worker by
+worker, and procs.tsv holds one `voice-app<TAB>pid` line per worker (their CPU is summed per pidstat sample).
+meta.json may carry held_start_s / held_end_s / pidstat_interval_s: the held phase (see held_mean_cpu).
 """
 from __future__ import annotations
 
@@ -74,22 +77,55 @@ def metric_total(samples, name, **labels):
     return sum(found) if found else None
 
 
-def delta(before, after, name, **labels):
-    """Counter increase between two scrapes. None when `after` lacks the metric; a counter that went
-    down (process restart) counts from zero. A metric missing in `before` counts from zero."""
-    a = metric_total(after, name, **labels)
-    if a is None:
+def _workers(x):
+    """One scrape (dict) or a per-worker list of scrapes -> list of scrapes (None stays None)."""
+    if x is None:
         return None
-    b = metric_total(before, name, **labels) or 0.0
-    return a if a < b else a - b
+    return [x] if isinstance(x, dict) else list(x)
+
+
+def _pairs(before, after):
+    """Worker-by-worker (before, after) pairs; [] unless both sides hold the same number of workers."""
+    b, a = _workers(before), _workers(after)
+    return list(zip(b, a)) if b is not None and a is not None and len(b) == len(a) else []
+
+
+def load_service_samples(metrics_dir, svc, phase):
+    """Every scrape of `svc` for `phase` ("before"/"after") as a list of parsed samples: `<svc>.<phase>.prom` (single
+    process) or `<svc>.<k>.<phase>.prom` (worker k), ordered by k. [] when there is none (a failed scrape leaves no file)."""
+    d = Path(metrics_dir)
+    found = []
+    single = d / f"{svc}.{phase}.prom"
+    if single.is_file():
+        found.append((-1, single))
+    pat = re.compile(rf"^{re.escape(svc)}\.(\d+)\.{re.escape(phase)}\.prom$")
+    for f in d.iterdir() if d.is_dir() else ():
+        m = pat.match(f.name)
+        if m:
+            found.append((int(m.group(1)), f))
+    return [parse_prometheus(_read(f) or "") for _, f in sorted(found)]
+
+
+def delta(before, after, name, **labels):
+    """Counter increase between two scrapes (or, for per-worker lists, the sum of the workers' deltas). None when
+    `after` lacks the metric (in every worker); a counter that went down (process restart) counts from zero.
+    A metric missing in `before` counts from zero."""
+    total = None
+    for b_s, a_s in _pairs(before, after):
+        a = metric_total(a_s, name, **labels)
+        if a is None:
+            continue
+        b = metric_total(b_s, name, **labels) or 0.0
+        total = (total or 0.0) + (a if a < b else a - b)
+    return total
 
 
 def restart_detected(before, after):
     """True when any counter (`*_total`) present in both scrapes went backwards: the process restarted during the
-    step, which would also reset (and so mask) the lazily registered counters."""
-    if not before or not after:
-        return False
-    return any(n.endswith("_total") and (n, ls) in after and after[(n, ls)] < v for (n, ls), v in before.items())
+    step, which would also reset (and so mask) the lazily registered counters. With workers: any worker counts."""
+    return any(
+        n.endswith("_total") and (n, ls) in a_s and a_s[(n, ls)] < v
+        for b_s, a_s in _pairs(before, after) if b_s and a_s for (n, ls), v in b_s.items())
 
 
 def histogram_quantile(samples_before, samples_after, name, q):
@@ -103,10 +139,14 @@ def histogram_quantile(samples_before, samples_after, name, q):
                 if le is not None:
                     res[math.inf if le == "+Inf" else float(le)] = v
         return res
-    b, a = buckets(samples_before), buckets(samples_after)
-    if not a:
+    summed = {}
+    for sb, sa in _pairs(samples_before, samples_after):   # per worker, then added up
+        b = buckets(sb)
+        for le, v in buckets(sa).items():
+            summed[le] = summed.get(le, 0.0) + max(v - b.get(le, 0.0), 0.0)
+    if not summed:
         return None
-    diff = sorted((le, max(v - b.get(le, 0.0), 0.0)) for le, v in a.items())
+    diff = sorted(summed.items())
     total = diff[-1][1]
     if total <= 0:
         return None
@@ -116,10 +156,16 @@ def histogram_quantile(samples_before, samples_after, name, q):
     return math.inf
 
 
+VOICEAPP_CMD = re.compile(r"voice_app\.(?:serve|app)\b")   # fallback match on the command (pidstat -l); not decision-engine's uvicorn
+
+
 def parse_pidstat(text, pid_names):
-    """`pidstat -h -u -r` output -> {name: {"cpu": [%CPU...], "rss_kb": [...]}}; pids not in pid_names are ignored."""
+    """`pidstat -h -u -r` output -> {name: {"time": [...], "cpu": [%CPU...], "rss_kb": [...]}}, one entry per sample time.
+    A pid maps to a name through pid_names; a pid not in it whose command matches voice_app.serve / voice_app.app (needs
+    `pidstat -l`) counts as "voice-app". All processes of one name (the voice-app workers) are SUMMED per sample time,
+    so cpu 200 means two cores busy. Other pids are ignored."""
     cols = None
-    res = {}
+    acc = {}
     for raw in (text or "").splitlines():
         line = raw.strip()
         if line.startswith("#"):
@@ -133,15 +179,32 @@ def parse_pidstat(text, pid_names):
         row = dict(zip(cols, tok))
         name = pid_names.get(row.get("PID"))
         if name is None:
-            continue
+            if not VOICEAPP_CMD.search(" ".join(tok[len(cols) - 1:])):
+                continue
+            name = "voice-app"
         try:
             cpu, rss = float(row["%CPU"]), float(row["RSS"])
         except (KeyError, ValueError):
             continue
-        r = res.setdefault(name, {"cpu": [], "rss_kb": []})
-        r["cpu"].append(cpu)
-        r["rss_kb"].append(rss)
-    return res
+        slot = acc.setdefault(name, {}).setdefault(tok[0], [0.0, 0.0])
+        slot[0] += cpu
+        slot[1] += rss
+    return {name: {"time": list(by_t), "cpu": [v[0] for v in by_t.values()], "rss_kb": [v[1] for v in by_t.values()]}
+            for name, by_t in acc.items()}
+
+
+def held_mean_cpu(samples, meta):
+    """Mean of the summed %CPU samples of the held phase. Held phase = the pidstat samples from `held_start_s` to
+    `held_end_s` after the first sample (load_ladder.sh: N/rate s after SIPp starts, i.e. once N calls are up, until
+    the last call is launched, 3N/rate s). Without those meta keys it is every sample of the step. None when the
+    window holds no sample."""
+    cpu = (samples or {}).get("cpu") or []
+    lo, hi = meta.get("held_start_s"), meta.get("held_end_s")
+    if lo is None or hi is None:
+        return sum(cpu) / len(cpu) if cpu else None
+    step = meta.get("pidstat_interval_s") or 1
+    held = [c for i, c in enumerate(cpu) if lo <= i * step <= hi]
+    return sum(held) / len(held) if held else None
 
 
 def call_log_stats(logs):
@@ -216,12 +279,13 @@ def build_row(step_dir, pass_no=1):
         started = meta.get("calls_expected")
     before, after = {}, {}
     for svc in (*SERVICES, "voice-app"):
-        b, a = _read(d / "metrics" / f"{svc}.before.prom"), _read(d / "metrics" / f"{svc}.after.prom")
-        # An empty or sample-less AFTER scrape is a failed scrape (None), never a good one with all counters at zero.
-        # An empty BEFORE scrape (the file exists, so the HTTP request succeeded) is a fresh process that has
-        # registered no counters yet (call-engine registers them lazily): a zero baseline, {}.
-        before[svc] = parse_prometheus(b) if b is not None else None
-        after[svc] = parse_prometheus(a) or None if a is not None else None
+        # Per-worker lists. An empty or sample-less AFTER scrape is a failed scrape (None), never a good one with all
+        # counters at zero. An empty BEFORE scrape (the file exists, so the HTTP request succeeded) is a fresh process
+        # that has registered no counters yet (call-engine registers them lazily): a zero baseline, {}.
+        # A worker whose scrape file is missing on either side is no data for the whole service.
+        b, a = load_service_samples(d / "metrics", svc, "before"), load_service_samples(d / "metrics", svc, "after")
+        before[svc] = b or None
+        after[svc] = a if a and all(a) and len(a) == len(b) else None
     restarted = [svc for svc in (*SERVICES, "voice-app") if restart_detected(before.get(svc), after.get(svc))]
 
     def dl(svc, name, lazy=False, **lb):
@@ -257,6 +321,10 @@ def build_row(step_dir, pass_no=1):
         } if s and s["cpu"] else {"mean": None, "p95": None, "max": None, "rss_mb": None}
 
     vb, va = before.get("voice-app"), after.get("voice-app")
+    n_workers = meta.get("voiceapp_workers") or len(load_service_samples(d / "metrics", "voice-app", "after")) or None
+    held_cpu = held_mean_cpu(ps.get("voice-app"), meta)
+    conc = meta.get("concurrency")
+    per_core = (conc / (held_cpu / 100.0)) if (conc and held_cpu) else None
     rtp_in = dl("call-engine", "rtp_packets_in_total", lazy=True)
     row = {
         "concurrency": meta.get("concurrency"),
@@ -277,6 +345,9 @@ def build_row(step_dir, pass_no=1):
         "decide_p95_ms": percentile(decide, 95),
         "decide_hist_p95_le_ms": histogram_quantile(vb, va, "voiceapp_decide_ms", 0.95) if vb is not None and va is not None else None,
         "cpu": cpu,
+        "voiceapp_workers": n_workers,
+        "voiceapp_cpu_held_mean": held_cpu,
+        "calls_per_voiceapp_core": per_core,
         "restarted": restarted,
     }
     row["pass"], row["fail_reasons"] = judge(row, pass_no)
@@ -293,7 +364,8 @@ def _f(v, fmt="{:.0f}"):
 
 def render_markdown(rows, pass_no=1):
     head = ["N", "started", "completed", "booked %", "SIP rejects", "playout dropped", "first prompt p50/p95 ms",
-            "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in PROCESSES] + ["result"]
+            "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in PROCESSES] \
+        + ["voice-app workers", "calls / voice-app core", "result"]
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         cells = [_f(r["concurrency"]), _f(r["calls_started"]), _f(r["calls_completed"]), _f(r["booked_pct"], "{:.1f}"),
@@ -301,13 +373,15 @@ def render_markdown(rows, pass_no=1):
                  f'{_f(r["first_prompt_p50_ms"])} / {_f(r["first_prompt_p95_ms"])}',
                  f'{_f(r["decide_p50_ms"])} / {_f(r["decide_p95_ms"])}']
         cells += [f'{_f(r["cpu"][p]["p95"])} / {_f(r["cpu"][p]["rss_mb"])}' for p in PROCESSES]
+        cells += [_f(r.get("voiceapp_workers")), _f(r.get("calls_per_voiceapp_core"), "{:.1f}")]
         cells.append("PASS" if r["pass"] else "FAIL: " + "; ".join(r["fail_reasons"]))
         out.append("| " + " | ".join(cells) + " |")
     out.append("")
     out.append(f"Criteria (Pass {pass_no}): booked >= {MIN_BOOKED_PCT:g}% of started, sip_rejects_total delta <= {MAX_SIP_REJECTS}, "
                f"playout_dropped_frames_total delta <= {MAX_PLAYOUT_DROPPED}, rtp_packets_in per started call >= {MIN_RTP_IN_PER_CALL:g}, "
                f"speech end->decision p95 < "
-               f"{DECIDE_P95_LIMIT_MS[pass_no]:g} ms, call-engine CPU p95 < {ENGINE_CPU_LIMIT:g}% (100 = one core; the process also does SIP).")
+               f"{DECIDE_P95_LIMIT_MS[pass_no]:g} ms, call-engine CPU p95 < {ENGINE_CPU_LIMIT:g}% (100 = one core; the process also does SIP). "
+               "calls / voice-app core = N / (mean summed voice-app CPU% over the held phase / 100); voice-app CPU% is the sum over its workers.")
     return "\n".join(out) + "\n"
 
 
