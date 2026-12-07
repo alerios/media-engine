@@ -9,7 +9,7 @@
 use crate::anchor::COriginator;
 use crate::anchor_headers::{source_matches, source_spec_valid};
 use crate::directory::{CallInfo, CallKind, LegInfo};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -353,6 +353,14 @@ struct Rec {
     cancel: CancellationToken,
 }
 
+/// The call map plus the finished calls in finish order, so a prune only touches expired entries.
+#[derive(Default)]
+struct Table {
+    calls: HashMap<String, Rec>,
+    /// `(finished at, id)`, oldest first; an entry is stale if the record is gone or finished again.
+    finished: VecDeque<(Instant, String)>,
+}
+
 /// The outbound state shared by the engine: config, originator, live and recently finished calls.
 pub struct Outbound {
     pub cfg: OutboundConfig,
@@ -363,7 +371,7 @@ pub struct Outbound {
     /// Cancelled at shutdown: every dialing attempt is abandoned.
     pub cancel: CancellationToken,
     bucket: Mutex<TokenBucket>,
-    calls: Mutex<HashMap<String, Rec>>,
+    calls: Mutex<Table>,
 }
 
 fn leg(state: OutboundState) -> LegInfo {
@@ -404,10 +412,17 @@ impl Outbound {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Rec>> {
+    /// Locks the table after dropping finished calls older than `retention` (amortised O(1)).
+    fn lock(&self) -> std::sync::MutexGuard<'_, Table> {
         let mut g = self.calls.lock().unwrap_or_else(|p| p.into_inner());
         let keep = self.retention;
-        g.retain(|_, r| r.finished.is_none_or(|t| t.elapsed() < keep));
+        while g.finished.front().is_some_and(|(t, _)| t.elapsed() >= keep) {
+            if let Some((t, id)) = g.finished.pop_front()
+                && g.calls.get(&id).is_some_and(|r| r.finished == Some(t))
+            {
+                g.calls.remove(&id);
+            }
+        }
         g
     }
 
@@ -431,6 +446,7 @@ impl Outbound {
     pub fn admit(&self, id: &str) -> Result<CancellationToken, PlaceError> {
         let mut g = self.lock();
         let live = g
+            .calls
             .values()
             .filter(|r| matches!(r.state, OutboundState::Dialing | OutboundState::Answered))
             .count();
@@ -441,7 +457,7 @@ impl Outbound {
             return Err(PlaceError::RateLimited);
         }
         let cancel = self.cancel.child_token();
-        g.insert(
+        g.calls.insert(
             id.to_string(),
             Rec {
                 state: OutboundState::Dialing,
@@ -454,10 +470,13 @@ impl Outbound {
     }
 
     pub fn set_state(&self, id: &str, state: OutboundState) {
-        if let Some(r) = self.lock().get_mut(id) {
+        let mut g = self.lock();
+        if let Some(r) = g.calls.get_mut(id) {
             r.state = state;
             if matches!(state, OutboundState::Completed | OutboundState::Failed) {
-                r.finished = Some(Instant::now());
+                let now = Instant::now();
+                r.finished = Some(now);
+                g.finished.push_back((now, id.to_string()));
             }
         }
     }
@@ -465,7 +484,7 @@ impl Outbound {
     /// The app took the call: `Answered`, unless a cancel (hang up, drain) came in meanwhile.
     /// Decided under the table lock, so a `cancel_dialing` that returned true is never lost.
     pub fn mark_answered(&self, id: &str) -> bool {
-        match self.lock().get_mut(id) {
+        match self.lock().calls.get_mut(id) {
             Some(r) if !r.cancel.is_cancelled() => {
                 r.state = OutboundState::Answered;
                 true
@@ -475,20 +494,24 @@ impl Outbound {
     }
 
     pub fn is_outbound(&self, id: &str) -> bool {
-        self.lock().contains_key(id)
+        self.lock().calls.contains_key(id)
     }
 
     pub fn info(&self, id: &str) -> Option<CallInfo> {
-        self.lock().get(id).map(|r| info(id, r))
+        self.lock().calls.get(id).map(|r| info(id, r))
     }
 
     pub fn infos(&self) -> Vec<CallInfo> {
-        self.lock().iter().map(|(id, r)| info(id, r)).collect()
+        self.lock()
+            .calls
+            .iter()
+            .map(|(id, r)| info(id, r))
+            .collect()
     }
 
     /// Abandon a call that is still dialing. False for any other state or an unknown id.
     pub fn cancel_dialing(&self, id: &str) -> bool {
-        match self.lock().get(id) {
+        match self.lock().calls.get(id) {
             Some(r) if r.state == OutboundState::Dialing && !r.cancel.is_cancelled() => {
                 r.cancel.cancel();
                 true
@@ -624,5 +647,76 @@ mod tests {
         assert!(b.take());
         assert!(b.take());
         assert!(!b.take());
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use crate::anchor::LegParts;
+    use crate::bridge::BoxFuture;
+
+    struct NoOrig;
+    impl COriginator for NoOrig {
+        fn originate(
+            &self,
+            _target: &str,
+            _headers: Vec<(String, String)>,
+        ) -> BoxFuture<'_, anyhow::Result<LegParts>> {
+            Box::pin(async { Err(anyhow::anyhow!("unused")) })
+        }
+    }
+
+    fn ob(retention: Duration) -> Outbound {
+        let cfg = OutboundConfig {
+            mode: OutboundMode::Direct,
+            allow: None,
+            max_concurrent: 100_000,
+            cps: 1_000_000,
+        };
+        let mut o = Outbound::new(cfg, Arc::new(NoOrig));
+        o.retention = retention;
+        o
+    }
+
+    fn finish(o: &Outbound, n: usize) {
+        for i in 0..n {
+            let id = format!("f{i}");
+            o.admit(&id).unwrap();
+            o.set_state(&id, OutboundState::Completed);
+        }
+    }
+
+    #[test]
+    fn finished_calls_are_pruned_after_retention() {
+        let o = ob(Duration::from_millis(5));
+        finish(&o, 3);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(o.infos().is_empty());
+    }
+
+    #[test]
+    fn live_calls_are_never_pruned() {
+        let o = ob(Duration::from_millis(5));
+        o.admit("dial").unwrap();
+        o.admit("ans").unwrap();
+        assert!(o.mark_answered("ans"));
+        finish(&o, 1000);
+        std::thread::sleep(Duration::from_millis(50));
+        let mut ids: Vec<_> = o.infos().into_iter().map(|i| i.call_id).collect();
+        ids.sort();
+        assert_eq!(ids, ["ans", "dial"]);
+    }
+
+    #[test]
+    fn prune_touches_only_expired_entries() {
+        let o = ob(Duration::from_millis(5));
+        finish(&o, 10_000);
+        std::thread::sleep(Duration::from_millis(50));
+        o.admit("live").unwrap();
+        let g = o.lock();
+        assert!(g.finished.is_empty());
+        assert_eq!(g.calls.len(), 1);
+        assert!(g.calls.contains_key("live"));
     }
 }

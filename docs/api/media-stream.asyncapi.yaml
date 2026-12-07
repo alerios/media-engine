@@ -117,7 +117,7 @@ components:
       title: Listen metadata (text frame)
       summary: First frame on listen. JSON text.
       description: |
-        `callSid` is the call-app `call_sid`; `callId` the SIP Call-ID; `from` and `to` as in
+        `callSid` is the call-app `call_sid`; `callId` the engine's call id (the id the Calls REST API uses); `from` and `to` as in
         `session:new`; `sampleRate` the rate of every audio frame in both directions. The `listen`
         verb's own `metadata` fields are merged in at the top level; `metadata` (an object, `{}`
         when the verb had none) is always present.
