@@ -13,6 +13,7 @@ meta.json may carry held_start_s / held_end_s / pidstat_interval_s: the held pha
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import math
 import re
@@ -163,7 +164,8 @@ def parse_pidstat(text, pid_names):
     """`pidstat -h -u -r` output -> {name: {"time": [...], "cpu": [%CPU...], "rss_kb": [...]}}, one entry per sample time.
     A pid maps to a name through pid_names; a pid not in it whose command matches voice_app.serve / voice_app.app (needs
     `pidstat -l`) counts as "voice-app". All processes of one name (the voice-app workers) are SUMMED per sample time,
-    so cpu 200 means two cores busy. Other pids are ignored."""
+    so cpu 200 means two cores busy. "npids" is how many processes each sample held and "expected_pids" how many there
+    should be (pid_names entries of that name, or the most seen): a sample with fewer is incomplete. Other pids are ignored."""
     cols = None
     acc = {}
     for raw in (text or "").splitlines():
@@ -186,24 +188,57 @@ def parse_pidstat(text, pid_names):
             cpu, rss = float(row["%CPU"]), float(row["RSS"])
         except (KeyError, ValueError):
             continue
-        slot = acc.setdefault(name, {}).setdefault(tok[0], [0.0, 0.0])
+        slot = acc.setdefault(name, {}).setdefault(tok[0], [0.0, 0.0, 0])
         slot[0] += cpu
         slot[1] += rss
-    return {name: {"time": list(by_t), "cpu": [v[0] for v in by_t.values()], "rss_kb": [v[1] for v in by_t.values()]}
-            for name, by_t in acc.items()}
+        slot[2] += 1
+    expected = {}
+    for n in pid_names.values():
+        expected[n] = expected.get(n, 0) + 1
+    out = {}
+    for name, by_t in acc.items():
+        npids = [v[2] for v in by_t.values()]
+        out[name] = {"time": list(by_t), "cpu": [v[0] for v in by_t.values()], "rss_kb": [v[1] for v in by_t.values()],
+                     "npids": npids, "expected_pids": max([expected.get(name, 0), *npids])}
+    return out
+
+
+def _sample_seconds(samples, meta):
+    """Seconds after pidstat started for every sample. With meta `pidstat_start_epoch` it is the sample's Time column
+    (HH:MM:SS, local time) minus that start; otherwise pidstat's first report is taken to come one interval after start."""
+    step = meta.get("pidstat_interval_s") or 1
+    times = samples.get("time") or []
+    epoch = meta.get("pidstat_start_epoch")
+    if epoch is not None:
+        try:
+            t0 = datetime.fromtimestamp(epoch)
+            base = t0.hour * 3600 + t0.minute * 60 + t0.second
+            out = []
+            for t in times:
+                h, m, sec = (int(x) for x in t.split(":"))
+                out.append((h * 3600 + m * 60 + sec - base) % 86400)
+            return out
+        except (ValueError, OSError, OverflowError):
+            pass
+    return [(i + 1) * step for i in range(len(times))]
+
+
+def incomplete_samples(samples):
+    """Indices of samples that saw fewer processes than expected (a worker's pidstat line is missing)."""
+    exp = (samples or {}).get("expected_pids") or 0
+    return [i for i, n in enumerate((samples or {}).get("npids") or []) if n < exp]
 
 
 def held_mean_cpu(samples, meta):
-    """Mean of the summed %CPU samples of the held phase. Held phase = the pidstat samples from `held_start_s` to
-    `held_end_s` after the first sample (load_ladder.sh: N/rate s after SIPp starts, i.e. once N calls are up, until
-    the last call is launched, 3N/rate s). Without those meta keys it is every sample of the step. None when the
-    window holds no sample."""
+    """Mean of the summed %CPU samples of the held phase, ignoring incomplete samples (see incomplete_samples; a missing
+    worker line would undercount). Held phase = the samples from `held_start_s` to `held_end_s` seconds after pidstat
+    started (load_ladder.sh: ceil(N/rate) s after SIPp starts, i.e. once N calls are up, until the last call is launched,
+    3N/rate s). Without those meta keys it is every complete sample of the step. None when nothing is left."""
     cpu = (samples or {}).get("cpu") or []
+    bad = set(incomplete_samples(samples))
     lo, hi = meta.get("held_start_s"), meta.get("held_end_s")
-    if lo is None or hi is None:
-        return sum(cpu) / len(cpu) if cpu else None
-    step = meta.get("pidstat_interval_s") or 1
-    held = [c for i, c in enumerate(cpu) if lo <= i * step <= hi]
+    secs = _sample_seconds(samples, meta) if lo is not None and hi is not None else None
+    held = [c for i, c in enumerate(cpu) if i not in bad and (secs is None or lo <= secs[i] <= hi)]
     return sum(held) / len(held) if held else None
 
 
@@ -347,6 +382,7 @@ def build_row(step_dir, pass_no=1):
         "cpu": cpu,
         "voiceapp_workers": n_workers,
         "voiceapp_cpu_held_mean": held_cpu,
+        "cpu_samples_incomplete": len(incomplete_samples(ps.get("voice-app"))),
         "calls_per_voiceapp_core": per_core,
         "restarted": restarted,
     }
@@ -365,7 +401,7 @@ def _f(v, fmt="{:.0f}"):
 def render_markdown(rows, pass_no=1):
     head = ["N", "started", "completed", "booked %", "SIP rejects", "playout dropped", "first prompt p50/p95 ms",
             "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in PROCESSES] \
-        + ["voice-app workers", "calls / voice-app core", "result"]
+        + ["voice-app workers", "calls / voice-app core", "incomplete CPU samples", "result"]
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         cells = [_f(r["concurrency"]), _f(r["calls_started"]), _f(r["calls_completed"]), _f(r["booked_pct"], "{:.1f}"),
@@ -373,7 +409,8 @@ def render_markdown(rows, pass_no=1):
                  f'{_f(r["first_prompt_p50_ms"])} / {_f(r["first_prompt_p95_ms"])}',
                  f'{_f(r["decide_p50_ms"])} / {_f(r["decide_p95_ms"])}']
         cells += [f'{_f(r["cpu"][p]["p95"])} / {_f(r["cpu"][p]["rss_mb"])}' for p in PROCESSES]
-        cells += [_f(r.get("voiceapp_workers")), _f(r.get("calls_per_voiceapp_core"), "{:.1f}")]
+        cells += [_f(r.get("voiceapp_workers")), _f(r.get("calls_per_voiceapp_core"), "{:.1f}"),
+                  _f(r.get("cpu_samples_incomplete"))]
         cells.append("PASS" if r["pass"] else "FAIL: " + "; ".join(r["fail_reasons"]))
         out.append("| " + " | ".join(cells) + " |")
     out.append("")

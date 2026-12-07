@@ -356,16 +356,39 @@ class PerWorker(unittest.TestCase):
             self.assertEqual(row["calls_completed"], 2)
 
     def test_calls_per_core_uses_held_phase_and_worker_count(self):
+        from datetime import datetime
+        start = datetime(2026, 12, 6, 10, 0, 0).timestamp()   # pidstat started 10:00:00, first report 10:00:01
         with tempfile.TemporaryDirectory() as t:
-            # samples at 0..4 s; held window 2..3 s (inclusive) is the two 50+50 % samples
-            d = self.write_step(t, 100, [5.0, 5.0, 50.0, 50.0, 5.0], workers=3,
-                                meta_extra={"held_start_s": 2, "held_end_s": 3, "pidstat_interval_s": 1},
-                                samples=["10:00:00", "10:00:01", "10:00:02", "10:00:03", "10:00:04"])
+            # samples 1..5 s after start; held window 2..3 s (inclusive) = the two 50+50 % samples
+            d = self.write_step(t, 100, [5.0, 50.0, 50.0, 5.0, 5.0], workers=3,
+                                meta_extra={"held_start_s": 2, "held_end_s": 3, "pidstat_interval_s": 1, "pidstat_start_epoch": start},
+                                samples=["10:00:01", "10:00:02", "10:00:03", "10:00:04", "10:00:05"])
             row = collect.build_row(d)
             self.assertEqual(row["voiceapp_workers"], 3)
             self.assertEqual(row["calls_completed"], 6)
             self.assertEqual(row["voiceapp_cpu_held_mean"], 100.0)
             self.assertEqual(row["calls_per_voiceapp_core"], 100.0)
+
+    def test_held_window_without_start_epoch_offsets_one_interval(self):
+        with tempfile.TemporaryDirectory() as t:
+            # no Time-based start: sample i is (i+1) s after start, so 2..3 s = samples 1 and 2
+            d = self.write_step(t, 100, [5.0, 50.0, 50.0, 5.0], meta_extra={"held_start_s": 2, "held_end_s": 3, "pidstat_interval_s": 1})
+            self.assertEqual(collect.build_row(d)["voiceapp_cpu_held_mean"], 100.0)
+
+    def test_incomplete_samples_are_dropped_and_counted(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 100, [25.0, 25.0, 25.0])
+            lines = (d / "pidstat.txt").read_text().splitlines(keepends=True)
+            kept = [ln for ln in lines if not (ln.startswith("10:00:02") and " 12 " in ln)]   # worker pid 12 missing at 10:00:02
+            self.assertEqual(len(kept), len(lines) - 1)
+            (d / "pidstat.txt").write_text("".join(kept))
+            row = collect.build_row(d)
+            self.assertEqual(row["cpu_samples_incomplete"], 1)
+            self.assertEqual(row["voiceapp_cpu_held_mean"], 50.0)    # the 25 % half-sample is not averaged in
+            self.assertEqual(row["calls_per_voiceapp_core"], 200.0)
+            self.assertIn("incomplete CPU samples", collect.render_markdown([row]))
+            ok = collect.build_row(self.write_step(Path(t) / "ok", 100, [25.0] * 3))
+            self.assertEqual(ok["cpu_samples_incomplete"], 0)
 
     def test_held_window_without_samples_is_no_data(self):
         with tempfile.TemporaryDirectory() as t:

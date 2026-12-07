@@ -22,6 +22,9 @@
 #                                                 mode, works with a voice-jev checkout that has no launcher). W > 1 starts
 #                                                 `uv run python -m voice_app.serve` (WORKERS=W PORT=8100 MEDIA_PORT_BASE=8200)
 #                                                 and scrapes worker k on :820k; their metrics are summed, their CPU too.
+#                                                 In stack mode the ladder aborts when it finds a different number of voice-app
+#                                                 listener pids than workers (CPU would be undercounted); with --no-stack
+#                                                 (remote/rig voice-app) that check is skipped and missing pids are only a n/a CPU.
 #   VOICEAPP_METRICS_URL=http://127.0.0.1:8100/metrics     single-process voice-app scrape URL
 #   VOICEAPP_METRICS_URLS=                        space-separated scrape URLs, one per worker; overrides both of the above
 #                                                 (use with --no-stack and a remote voice-app: workers = number of URLs)
@@ -42,7 +45,7 @@ while [ $# -gt 0 ]; do
     --stop-at-first-fail) STOP_FIRST=1 ;;
     --no-stop-at-first-fail) STOP_FIRST=0 ;;
     --pass) PASS_NO="${2:?--pass needs 1 or 2}"; shift ;;
-    -h|--help) sed -n 2,33p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,36p "$0"; exit 0 ;;
     --*) echo "unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -86,6 +89,7 @@ if [ "$STACK" = 1 ]; then
   export APP_ROUTES='{"*":"ws://127.0.0.1:8100/app"}'
 fi
 
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -KILL "$1" 2>/dev/null; }
 cleanup() {
   for p in "${BG[@]}"; do kill -- "$p" 2>/dev/null; done
   if [ "$STACK" = 1 ]; then
@@ -94,7 +98,14 @@ cleanup() {
       for f in decision-engine voice-app; do echo "== $f"; tail -n 40 "$WORK/$f.log" 2>/dev/null; done
     fi
     "${COMPOSE[@]}" down --remove-orphans -t 5 >/dev/null 2>&1 || true
+    # Clean stop: SIGTERM to each launcher (uv forwards it to voice_app.serve, which forwards it to every worker), wait up to
+    # 15 s, then SIGKILL the whole process tree (workers have PR_SET_PDEATHSIG too).
     for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
+    for _ in $(seq 1 150); do
+      alive=0; for p in "${PIDS[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+      [ "$alive" = 0 ] && break; sleep 0.1
+    done
+    for p in "${PIDS[@]}"; do kill -0 "$p" 2>/dev/null && { echo "stack process $p did not stop in 15 s: SIGKILL" >&2; kill_tree "$p"; }; done
     for p in "${PIDS[@]}"; do wait "$p" 2>/dev/null; done
   fi
   echo "results: $RESULTS"
@@ -152,7 +163,13 @@ for _ in $(seq 1 120); do
 done
 
 # ---- process discovery (this host only): name -> pid, written once per ladder ---------------------------------
-listener_pid() { ss -H -ltnp "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
+listener_pid() {
+  if command -v ss >/dev/null; then ss -H -ltnp "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2
+  elif command -v lsof >/dev/null; then lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1; fi
+}
+if [ "$STACK" = 1 ] && ! command -v ss >/dev/null && ! command -v lsof >/dev/null; then
+  echo "FAIL: neither ss nor lsof is available: cannot find the voice-app worker pids (CPU would be undercounted)" >&2; STATUS=1; exit 1
+fi
 container_pid() { local id; id="$("${COMPOSE[@]}" ps -q "$1" 2>/dev/null | head -1)"; [ -n "$id" ] && docker inspect -f '{{.State.Pid}}' "$id" 2>/dev/null; }
 PROCS="$RESULTS/procs.tsv"; : >"$PROCS"
 for svc in call-engine; do
@@ -167,6 +184,13 @@ else VA_LISTEN_PORTS="$(for u in "${VA_URL_LIST[@]}"; do h="${u#*://}"; h="${h%%
 for port in $VA_LISTEN_PORTS; do
   pid="$(listener_pid "$port")"; [ -n "$pid" ] && printf 'voice-app\t%s\n' "$pid" >>"$PROCS"
 done
+if [ "$STACK" = 1 ]; then
+  got="$(grep -c '^voice-app	' "$PROCS")"
+  if [ "$got" != "$VOICEAPP_WORKERS" ]; then
+    echo "FAIL: found $got voice-app pid(s) listening on ports [$(echo $VA_LISTEN_PORTS)], expected $VOICEAPP_WORKERS workers: CPU would be undercounted" >&2
+    STATUS=1; exit 1
+  fi
+fi
 pid="$(listener_pid 8088)"; [ -n "$pid" ] && printf 'decision-engine\t%s\n' "$pid" >>"$PROCS"
 echo "processes sampled: $(tr '\t\n' '= ' <"$PROCS")"
 { date -u +%FT%TZ; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket'; free -m | sed -n 1,2p; uname -r; } >"$RESULTS/host.txt" 2>&1
@@ -213,7 +237,7 @@ for N in $STEPS; do
   scrape_all "$D" before
   cp "$PROCS" "$D/procs.tsv"
   PIDLIST="$(cut -f2 "$PROCS" | paste -sd, -)"
-  PS_START=$(date +%s)
+  PS_START=$(date +%s)   # pidstat's first report (Time column) comes one interval after this
   if [ -n "$PIDLIST" ] && command -v pidstat >/dev/null; then
     LC_ALL=C pidstat -h -u -r -p "$PIDLIST" "$STEP_PIDSTAT_SECS" >"$D/pidstat.txt" 2>&1 & PSPID=$!; BG+=($PSPID)
   else PSPID=""; echo "(pidstat unavailable or no pids: CPU/RSS will be n/a)"; fi
@@ -234,12 +258,12 @@ for N in $STEPS; do
   CREATED="$(grep -E 'Total Calls created' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
   SUCC="$(grep -E 'Successful call +\|' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
   FAILD="$(grep -E 'Failed call +\|' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
-  # Held phase (for calls per voice-app core), in seconds after the first pidstat sample: from when N calls are up
+  # Held phase (for calls per voice-app core), in seconds after pidstat started (collect.py reads each sample's Time column): from when N calls are up
   # (arrivals at RATE/s reach N after ceil(N/RATE) s, plus the lag SIPp took to start) to the last arrival (TOTAL/RATE s).
   HELD_LAG=$((T0 - PS_START)); HELD_START=$(( (N + RATE - 1) / RATE + HELD_LAG )); HELD_END=$(( TOTAL / RATE + HELD_LAG ))
-  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s}\n' \
+  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s}\n' \
     "$N" "$RATE" "$TOTAL" "${CREATED:-$TOTAL}" "${SUCC:-null}" "${FAILD:-null}" "$SIPP_RC" "$((T1 - T0))" "$PROVIDER" "$PASS_NO" \
-    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" >"$D/meta.json"
+    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" >"$D/meta.json"
   echo "sipp rc=$SIPP_RC duration=$((T1 - T0))s; call logs: $(ls "$D/calls" | wc -l)"
 
   # judge this step alone (collect.py reads step-* dirs of a results dir: use a one-step view)
