@@ -16,6 +16,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Fetch the Silero VAD model and sox (parity test)
         run: |
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends sox
           bash scripts/fetch_vad_model.sh
       - run: cargo test --workspace

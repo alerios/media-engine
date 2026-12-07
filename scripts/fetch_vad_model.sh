@@ -4,7 +4,8 @@
 # No-op when dest already exists and matches the pinned hash; exits non-zero on mismatch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-URL="https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
+# Immutable source: tag v6.3 = commit 63d4a2a7 (its file matches SHA256 below; master may move).
+URL="https://github.com/snakers4/silero-vad/raw/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx"
 SHA256="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
 OUT="${1:-models/silero_vad.onnx}"
 
