@@ -303,10 +303,14 @@ impl Detector {
                 self.silence_run += chunk_ms;
                 let end = u64::from(self.params.end_silence_ms);
                 if end > 0 && self.silence_run >= end {
-                    let drop_ms = self
+                    // Whole chunks only, never more than the silent chunks.
+                    let silent_chunks = self.silence_run / u64::from(CHUNK_MS);
+                    let drop_chunks = (self
                         .silence_run
-                        .saturating_sub(u64::from(self.params.trailing_ms));
-                    let drop = (drop_ms as usize * SAMPLES_PER_MS).min(self.utterance.len());
+                        .saturating_sub(u64::from(self.params.trailing_ms))
+                        / u64::from(CHUNK_MS))
+                    .min(silent_chunks) as usize;
+                    let drop = (drop_chunks * CHUNK).min(self.utterance.len());
                     let keep = self.utterance.len() - drop;
                     self.finish(EndReason::Silence, keep, events);
                     return;

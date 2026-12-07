@@ -69,9 +69,9 @@ fn pre_roll_is_300ms_of_audio() {
     };
     let confirm_end = 17 * 512;
     assert_eq!(audio[..4800], global[confirm_end - 4800..confirm_end]);
-    // 4800 pre-roll + 19 silent chunks, minus the 8 ms beyond trailing 600
-    assert_eq!(audio.len(), 4800 + 19 * 512 - 128);
-    assert_eq!(*duration_ms, 900);
+    // 4800 pre-roll + all 19 silent chunks (trailing 600, run 608: nothing dropped)
+    assert_eq!(audio.len(), 4800 + 19 * 512);
+    assert_eq!(*duration_ms, 908);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn speech_end_after_end_silence_keeps_trailing() {
     };
     assert_eq!(*reason, EndReason::Silence);
     assert_eq!(*ms, 26 * 32);
-    assert_eq!(audio.len(), 4800 + 19 * 512 - 128);
+    assert_eq!(audio.len(), 4800 + 19 * 512);
 
     let mut d = Detector::new(VadParams {
         trailing_ms: 0,
@@ -101,6 +101,17 @@ fn speech_end_after_end_silence_keeps_trailing() {
     assert_eq!(audio.len(), 4800);
     // last sample is the last voiced chunk (index 6)
     assert_eq!(*audio.last().unwrap(), 6);
+
+    // middle case: floor((608 - 300) / 32) = 9 chunks dropped
+    let mut d = Detector::new(VadParams {
+        trailing_ms: 300,
+        ..VadParams::default()
+    });
+    let ev = run(&mut d, &cat(&[rep(0.9, 7), rep(0.0, 19)]));
+    let VadEvent::SpeechEnd { audio, .. } = ends(&ev)[0] else {
+        unreachable!()
+    };
+    assert_eq!(audio.len(), 4800 + 10 * 512);
 }
 
 #[test]
