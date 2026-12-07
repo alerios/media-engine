@@ -386,9 +386,11 @@ pub async fn connect_with_write_timeout(
                     match (kind, v.as_ref()) {
                         (Some("killAudio"), _) => {
                             r_kill.fetch_add(1, Ordering::Relaxed);
-                            for n in r_playout.flush() {
-                                r_events.text(mark_event(&n, "cleared"));
-                            }
+                            r_playout.flush_notify(|names| {
+                                for n in names {
+                                    r_events.text(mark_event(n, "cleared"));
+                                }
+                            });
                         }
                         (Some("mark"), Some(v)) => {
                             let name = v
@@ -396,8 +398,7 @@ pub async fn connect_with_write_timeout(
                                 .and_then(|n| n.as_str())
                                 .filter(|n| !n.is_empty() && n.chars().count() <= MAX_MARK_NAME);
                             match name {
-                                Some(n) if bidirectional => {
-                                    r_playout.mark(n.to_string());
+                                Some(n) if bidirectional && r_playout.mark(n.to_string()) => {
                                     r_marks.fetch_add(1, Ordering::Relaxed);
                                 }
                                 _ => {
@@ -540,11 +541,13 @@ impl ListenStream {
     /// Next 20 ms frame from the application, or `None` when the buffer is empty. Every mark
     /// reached by this tick is reported `played` on the events queue.
     pub fn next_playout(&self) -> Option<Vec<i16>> {
-        let f = self.playout.pop();
-        for n in self.playout.take_played() {
-            self.events.text(mark_event(&n, "played"));
-        }
-        f
+        // Events are queued under the playout lock so a concurrent killAudio cannot emit
+        // `cleared` for a later mark ahead of `played` for an earlier one.
+        self.playout.pop_notify(|names| {
+            for n in names {
+                self.events.text(mark_event(n, "played"));
+            }
+        })
     }
 
     /// Parsed, validated `{"type":"vad"}` messages (only when the stream was started with

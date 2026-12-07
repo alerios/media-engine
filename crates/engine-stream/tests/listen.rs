@@ -562,14 +562,14 @@ async fn invalid_control_counted() {
     assert_eq!(c2.marks_sent(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn utterance_event_then_binary_adjacent() {
     let mut s = server().await;
     let c = client(&s).await;
     recv(&mut s).await;
     let pcm: Vec<i16> = (0..4000).map(|i| (i % 100) as i16 + 1000).collect();
-    c.send_audio(&[1i16; 320]);
     c.send_dtmf('1', 10);
+    c.send_audio(&[1i16; 320]);
     c.send_event(json!({"event":"vad","type":"speechStart","ms":5}));
     c.send_audio(&[2i16; 320]);
     c.send_utterance(
@@ -596,6 +596,16 @@ async fn utterance_event_then_binary_adjacent() {
     assert_eq!(b.len(), 8000);
     assert_eq!(&b[..2], &1000i16.to_le_bytes());
     // Events keep their order and run ahead of audio.
+    // The first DTMF was queued before the first audio frame and wins on priority.
+    let dtmf1 = msgs
+        .iter()
+        .position(|m| matches!(m, Message::Text(t) if t.contains("\"dtmf\":\"1\"")))
+        .expect("dtmf 1");
+    let first_audio = msgs
+        .iter()
+        .position(|m| matches!(m, Message::Binary(b) if b.len() == 640))
+        .expect("audio");
+    assert!(dtmf1 < first_audio);
     let start = msgs
         .iter()
         .position(|m| matches!(m, Message::Text(t) if t.contains("speechStart")))
@@ -619,4 +629,38 @@ async fn event_queue_full_closes_stream() {
         "event queue overflow: the application stopped reading"
     );
     assert_eq!(c.event_overflows(), 1);
+}
+
+#[tokio::test]
+async fn mark_cap_rejects_33rd_outstanding() {
+    let s = server().await;
+    let c = client(&s).await;
+    for i in 0..33 {
+        send_text(&s, json!({"type":"mark","name":format!("m{i}")}));
+    }
+    wait_for(|| c.marks_sent() == 32 && c.control_invalid() == 1).await;
+    assert!(c.next_playout().is_none()); // all 32 reached
+    send_text(&s, json!({"type":"mark","name":"again"}));
+    wait_for(|| c.marks_sent() == 33).await;
+    assert_eq!(c.control_invalid(), 1);
+}
+
+#[tokio::test]
+async fn kill_with_32_marks_keeps_stream_open() {
+    let mut s = server().await;
+    let c = client(&s).await;
+    recv(&mut s).await;
+    for i in 0..32 {
+        send_text(&s, json!({"type":"mark","name":format!("m{i}")}));
+    }
+    send_text(&s, json!({"type":"killAudio"}));
+    wait_for(|| c.kill_audio_frames() == 1).await;
+    for i in 0..32 {
+        let v = text_json(&recv(&mut s).await);
+        assert_eq!(
+            v,
+            json!({"event":"mark","name":format!("m{i}"),"state":"cleared"})
+        );
+    }
+    assert_eq!(c.event_overflows(), 0);
 }
