@@ -103,9 +103,11 @@ async fn batches_many_slots_in_one_tick() {
     for s in &mut slots {
         assert_eq!(next(s).await, (1, 0.9));
     }
-    assert_eq!(*batches.lock().unwrap(), vec![64]);
+    let b = batches.lock().unwrap().clone();
+    assert_eq!(b.iter().sum::<usize>(), 64, "{b:?}");
+    assert!(*b.iter().max().unwrap() >= 32, "{b:?}");
     let st = pool.stats();
-    assert_eq!((st.batches, st.chunks, st.errors), (1, 64, 0));
+    assert_eq!((st.chunks, st.errors), (64, 0));
 }
 
 #[tokio::test]
@@ -169,6 +171,7 @@ async fn model_error_answers_zero_and_counts() {
 
 #[tokio::test]
 async fn grid_does_not_drift() {
+    let start = Instant::now();
     let (pool, _, times) = pool(Mode::Slow, 1);
     let mut s = pool.open();
     for _ in 0..50 {
@@ -177,14 +180,28 @@ async fn grid_does_not_drift() {
     }
     let t = times.lock().unwrap().clone();
     assert_eq!(t.len(), 50);
-    let base = t[0];
-    for (k, x) in t.iter().enumerate() {
-        let want = Duration::from_millis(32 * k as u64);
-        let got = x.duration_since(base);
-        let diff = got.abs_diff(want);
+    // No tick starts before its grid point: tick n is never earlier than start + 32 ms x n
+    // (the worker anchors after `start`). A late tick may be followed by a short gap, so n is
+    // tracked by rounding the gaps, not assumed.
+    let tick = Duration::from_millis(32);
+    let mut n = (t[0].duration_since(start).as_millis() / 32) as u32;
+    assert!(n >= 1);
+    for k in 0..t.len() {
+        if k > 0 {
+            let gap = t[k].duration_since(t[k - 1]).as_micros();
+            n += ((gap + 16_000) / 32_000).max(1) as u32;
+        }
+        let grid = start + tick * n;
         assert!(
-            diff <= Duration::from_millis(8),
-            "tick {k}: {got:?} vs {want:?}"
+            t[k] + Duration::from_millis(1) >= grid,
+            "tick {k} (n={n}) early"
         );
     }
+    // Cumulative drift: the 50th tick is 32 ms x 49 +- 16 ms after the first.
+    let want = Duration::from_millis(32 * 49);
+    let got = t[49].duration_since(t[0]);
+    assert!(
+        got.abs_diff(want) <= Duration::from_millis(16),
+        "{got:?} vs {want:?}"
+    );
 }

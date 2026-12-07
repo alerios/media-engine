@@ -55,7 +55,9 @@ fn matches_voice_app_turn_detector() {
         );
         return;
     };
+    let t0 = std::time::Instant::now();
     let mut factory = load_tract(&path).unwrap();
+    eprintln!("load_tract (all buckets): {:?}", t0.elapsed());
     let mut model = factory().unwrap();
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/parity.json")).unwrap();

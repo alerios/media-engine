@@ -29,6 +29,19 @@ fn compile(path: &Path, batch: usize) -> anyhow::Result<Plan> {
         .into_runnable()
 }
 
+impl Tract {
+    /// Compiles every bucket (1..=256) up front so no tick ever compiles.
+    fn new(path: &Path) -> anyhow::Result<Self> {
+        let plans = (0..=8)
+            .map(|i| compile(path, 1usize << i).map(Some))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Tract {
+            path: path.to_path_buf(),
+            plans,
+        })
+    }
+}
+
 impl Model for Tract {
     fn run(&mut self, input: &[f32], state: &mut [f32], batch: usize) -> anyhow::Result<Vec<f32>> {
         let bucket = batch.next_power_of_two();
@@ -77,10 +90,8 @@ impl Model for Tract {
 /// model per pool thread.
 pub fn load_tract(path: &Path) -> anyhow::Result<ModelFactory> {
     let path = path.to_path_buf();
-    let mut first = Tract {
-        path: path.clone(),
-        plans: Vec::new(),
-    };
+    let mut first =
+        Tract::new(&path).with_context(|| format!("loading VAD model {}", path.display()))?;
     let mut state = vec![0.0f32; 2 * 128];
     let p = first
         .run(&vec![0.0f32; 576], &mut state, 1)
@@ -91,10 +102,10 @@ pub fn load_tract(path: &Path) -> anyhow::Result<ModelFactory> {
     );
     let mut seed = Some(first);
     Ok(Box::new(move || {
-        let m = seed.take().unwrap_or_else(|| Tract {
-            path: path.clone(),
-            plans: Vec::new(),
-        });
+        let m = match seed.take() {
+            Some(m) => m,
+            None => Tract::new(&path)?,
+        };
         Ok(Box::new(m) as Box<dyn Model>)
     }))
 }
