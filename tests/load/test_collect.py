@@ -145,6 +145,20 @@ class Judge(unittest.TestCase):
         self.assertFalse(collect.judge(r, 1)[0])
         self.assertTrue(collect.judge(r, 2)[0])
 
+    def test_vad_counters_zero_pass_any_increase_fails(self):
+        r = good_row()
+        r.update({"vad_chunks_skipped": 0.0, "vad_queue_overflow": 0.0, "vad_errors": 0.0})
+        self.assertEqual(collect.judge(r), (True, []))
+        for key, metric in (("vad_chunks_skipped", "vad_chunks_skipped_total"),
+                            ("vad_queue_overflow", "vad_queue_overflow_total"), ("vad_errors", "vad_errors_total")):
+            r = good_row()
+            r[key] = 3.0
+            ok, why = collect.judge(r)
+            self.assertFalse(ok, key)
+            self.assertEqual(why, [f"{metric} +3"])
+            r[key] = None                          # failed scrape
+            self.assertEqual(collect.judge(r)[1], [f"{metric}: no data"])
+
     def test_missing_data_fails_closed(self):
         r = {"cpu": {}}
         ok, why = collect.judge(r)
@@ -215,6 +229,29 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(row["playout_dropped"], 0)
             (d / "metrics" / "call-engine.after.prom").unlink()   # failed scrape: no data, not zero
             self.assertIsNone(collect.build_row(d)["sip_rejects"])
+
+    def test_vad_counters_from_metrics(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 5, ["booked"] * 3)
+            # No VAD metrics at all (VAD off): counted as zero, the step passes.
+            row = collect.build_row(d)
+            self.assertEqual((row["vad_chunks_skipped"], row["vad_queue_overflow"], row["vad_errors"]), (0, 0, 0))
+            self.assertTrue(row["pass"], row["fail_reasons"])
+            self.assertIn("VAD chunks skipped", collect.render_markdown([row]))
+            ce = d / "metrics" / "call-engine"
+            base = Path(f"{ce}.before.prom").read_text()
+            after = Path(f"{ce}.after.prom").read_text()
+            Path(f"{ce}.before.prom").write_text(base + "vad_chunks_skipped_total 5\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
+            Path(f"{ce}.after.prom").write_text(after + "vad_chunks_skipped_total 5\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
+            row = collect.build_row(d)
+            self.assertTrue(row["pass"], row["fail_reasons"])
+            # A skip during the step fails it and shows in the table.
+            Path(f"{ce}.after.prom").write_text(after + "vad_chunks_skipped_total 17\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
+            row = collect.build_row(d)
+            self.assertEqual(row["vad_chunks_skipped"], 12)
+            self.assertFalse(row["pass"])
+            self.assertEqual(row["fail_reasons"], ["vad_chunks_skipped_total +12"])
+            self.assertIn("| 12 |", collect.render_markdown([row]))
 
     def test_empty_and_zero_sample_scrape_is_no_data(self):
         with tempfile.TemporaryDirectory() as t:

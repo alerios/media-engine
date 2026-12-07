@@ -45,7 +45,9 @@ laptop where the load generator and the system under test share the machine.
 ## Pass criteria (per step)
 
 At least 99% of calls `booked`; `sip_rejects_total` not increasing; `playout_dropped_frames_total` not increasing; `rtp_packets_in_total` delta of at least 100 frames per started call (2 s of caller audio at 20 ms; catches answered calls whose RTP stopped, which replaces the old "0 RTP timeouts" check); speech end to decision p95
-under 800 ms (Pass 1, `mock`) or 1.5 s (Pass 2, real provider, `--pass 2`); call-engine CPU under 70% of one core. Stop at the first
+under 800 ms (Pass 1, `mock`) or 1.5 s (Pass 2, real provider, `--pass 2`); call-engine CPU p95 under 70% of the box
+(`ENGINE_CORES` or the host's cores; 100% = one core); engine VAD healthy: `vad_chunks_skipped_total`, `vad_queue_overflow_total` and
+`vad_errors_total` not increasing (a counter the engine does not expose, e.g. VAD off, counts as 0; the table shows the skipped-chunk delta). Stop at the first
 failing step and record which service saturated first (`pidstat.txt`, `docker_stats.txt` in the step directory).
 
 ## Local smoke run on the single call-engine service (laptop, NOT the target rig), current

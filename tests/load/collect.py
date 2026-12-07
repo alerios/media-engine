@@ -30,6 +30,10 @@ ENGINE_CPU_BOX_FRACTION = 0.70  # call-engine (media + SIP in one process): p95 
                                # this fraction of the box (100 = one core; limit = fraction x 100 x cores, cores from meta.json)
 MIN_RTP_IN_PER_CALL = 100.0    # rtp_packets_in_total delta / started calls: >= 100 frames (2 s of caller audio at 20 ms) per call;
                                # catches answered calls whose RTP stopped (the clip is ~11 s, about 330-560 frames/call is normal)
+# Engine VAD health: these call-engine counter deltas must be 0 (a metric the engine never registered, e.g. VAD off, is 0).
+VAD_ZERO_COUNTERS = (("vad_chunks_skipped", "vad_chunks_skipped_total"),   # backlog passed 1 s: chunks answered 0
+                     ("vad_queue_overflow", "vad_queue_overflow_total"),   # app stopped reading VAD events
+                     ("vad_errors", "vad_errors_total"))                   # model run failures
 EXPECTED_REASON = "booked"
 # -----------------------------------------------------------------------------------------------------
 
@@ -292,6 +296,12 @@ def judge(row, pass_no=1):
         fails.append("rtp_packets_in per call: no data")
     elif rin < MIN_RTP_IN_PER_CALL:
         fails.append(f"rtp_packets_in {rin:.0f} per call < {MIN_RTP_IN_PER_CALL:g}")
+    for key, metric in VAD_ZERO_COUNTERS:
+        v = row.get(key, 0)
+        if v is None:
+            fails.append(f"{metric}: no data")
+        elif v > 0:
+            fails.append(f"{metric} +{v:g}")
     limit = DECIDE_P95_LIMIT_MS[pass_no]
     d95 = row.get("decide_p95_ms")
     if d95 is None:
@@ -384,6 +394,7 @@ def build_row(step_dir, pass_no=1):
         "sip_rejects": dl("call-engine", "sip_rejects_total", lazy=True),
         "playout_dropped": dl("call-engine", "playout_dropped_frames_total", lazy=True),
         "rtp_in_per_call": (rtp_in / started) if (rtp_in is not None and started) else None,
+        **{key: dl("call-engine", metric, lazy=True) for key, metric in VAD_ZERO_COUNTERS},
         "frames_late": dl("voice-app", "voiceapp_media_frames_late_total"),
         "first_prompt_p50_ms": percentile(first_prompt, 50),
         "first_prompt_p95_ms": percentile(first_prompt, 95),
@@ -411,13 +422,14 @@ def _f(v, fmt="{:.0f}"):
 
 def render_markdown(rows, pass_no=1):
     cores = next((r.get("cores") for r in rows if r.get("cores")), None) or os.cpu_count()
-    head = ["N", "started", "completed", "booked %", "SIP rejects", "playout dropped", "first prompt p50/p95 ms",
+    head = ["N", "started", "completed", "booked %", "SIP rejects", "playout dropped", "VAD chunks skipped",
+            "first prompt p50/p95 ms",
             "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in PROCESSES] \
         + ["voice-app workers", "calls / voice-app core", "incomplete CPU samples", "result"]
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         cells = [_f(r["concurrency"]), _f(r["calls_started"]), _f(r["calls_completed"]), _f(r["booked_pct"], "{:.1f}"),
-                 _f(r["sip_rejects"]), _f(r["playout_dropped"]),
+                 _f(r["sip_rejects"]), _f(r["playout_dropped"]), _f(r.get("vad_chunks_skipped", 0)),
                  f'{_f(r["first_prompt_p50_ms"])} / {_f(r["first_prompt_p95_ms"])}',
                  f'{_f(r["decide_p50_ms"])} / {_f(r["decide_p95_ms"])}']
         cells += [f'{_f(r["cpu"][p]["p95"])} / {_f(r["cpu"][p]["rss_mb"])}' for p in PROCESSES]
@@ -428,6 +440,7 @@ def render_markdown(rows, pass_no=1):
     out.append("")
     out.append(f"Criteria (Pass {pass_no}): booked >= {MIN_BOOKED_PCT:g}% of started, sip_rejects_total delta <= {MAX_SIP_REJECTS}, "
                f"playout_dropped_frames_total delta <= {MAX_PLAYOUT_DROPPED}, rtp_packets_in per started call >= {MIN_RTP_IN_PER_CALL:g}, "
+               f"{', '.join(m for _, m in VAD_ZERO_COUNTERS)} deltas = 0 (absent = 0), "
                f"speech end->decision p95 < "
                f"{DECIDE_P95_LIMIT_MS[pass_no]:g} ms, call-engine CPU p95 < {ENGINE_CPU_BOX_FRACTION:.0%} of the box ({cores} cores = {engine_cpu_limit(cores):.0f}%; 100 = one core; the process also does SIP). "
                "calls / voice-app core = N / (mean summed voice-app CPU% over the held phase / 100); voice-app CPU% is the sum over its workers.")
