@@ -35,8 +35,8 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
   `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
   (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
   on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused), and the optional engine VAD
-  pair `VAD_MODEL_PATH` (unset or empty = VAD not offered) and `VAD_THREADS` (1..=64, default max(1, cores/8)). An invalid
-  `APP_ROUTES`, outbound or `VAD_THREADS` value makes the engine refuse to start.
+  pair `VAD_MODEL_PATH` (unset or empty = VAD not offered) and `VAD_THREADS` (1..=64, default max(1, cores/4);
+  about 350 always-armed calls per VAD thread on a laptop core, disarmed calls cost nothing). An invalid `APP_ROUTES`, outbound or `VAD_THREADS` value makes the engine refuse to start.
 
 ## Commands (all must pass; CI runs the same)
 
@@ -76,12 +76,17 @@ cargo deny check
   and fork legs drain concurrently inside the same 10 s: an anchor B still setting up C gets 503 and C is cancelled,
   live anchored calls get BYE on B and C, fork targets get BYE, outbound attempts still dialing are cancelled (CANCEL to
   the callee), and those BYEs are awaited until the 10 s run out. If the SIP stack stops by itself, active calls are hung up and the process exits non-zero.
-- Audio: 20 ms packets, PCMU=0, PCMA=8, telephone-event 101 (rvoip hard-codes it: the SBC must normalise to PT 101), legs 8 kHz, stream rate from the action's `sampleRate` (16000 for voice-jev); playout buffer max 2 s, drop oldest.
+- Audio: 20 ms packets, PCMU=0, PCMA=8, telephone-event 101 (rvoip hard-codes it: the SBC must normalise to PT 101), legs 8 kHz, stream rate from the action's `sampleRate` (16000 for voice-jev); playout buffer max 2 s unless `bidirectionalAudio.maxBufferMs` (up to 60 s), drop oldest.
 - Allocations (as measured, ADR 0002): rvoip's `AudioFrame` carries a `Vec<i16>`, so there is at least one heap allocation
   per 20 ms frame in each direction. Our bridge additionally boxes a future per poll and allocates a silence `Vec` per
   tick. On anchored calls the relay clones each frame into an `Arc<Vec>` when tapped, and the media fork allocates per
-  frame (`to_vec()` per stream in `dual`, the mixed `Vec` in `mono`). These are EN6 items; the old "pooled `BytesMut`,
-  no per-packet allocation" claim no longer holds.
+  frame (`to_vec()` per stream in `dual`, the mixed `Vec` in `mono`). Engine VAD (per 32 ms chunk): `Detector::push`
+  splits its leftover with `split_off` (a new `Vec` per push that completes a chunk) and copies each chunk into a queued
+  `Vec<i16>` (`to_vec`); `next_for_inference` builds the `f32` chunk `Vec` sent to the pool; each pool batch allocates its
+  input and state buffers and tract copies them again for padding (per batch, not per chunk). The pre-roll ring is a
+  fixed-capacity `VecDeque` (no allocation); at speech start the ring is copied into a fresh utterance `Vec` that then
+  grows by one chunk per chunk while in speech, and `speechEnd` converts it once into the L16 byte `Vec`. These are EN6
+  items; the old "pooled `BytesMut`, no per-packet allocation" claim no longer holds.
 - Engine VAD and paced playout (opt-in per `listen`, hosted calls only; anchor B/C legs and forks are untouched). A `listen`
   with `vad.enabled: true` (needs `sampleRate` 16000) runs Silero VAD in the engine, batched across calls on `VAD_THREADS`
   threads on a 32 ms grid; the app then gets no continuous frames, only `{"event":"vad",...}` text events and ONE binary
@@ -93,7 +98,10 @@ cargo deny check
   continuous one. `vad: {enabled:false}` is a plain listen (no `capabilities`). A `listen` without either field is unchanged.
   The model is Silero v5 ONNX, SHA-256 pinned in `scripts/fetch_vad_model.sh`, never committed: the Docker image fetches it
   at build into `/opt/models/silero_vad.onnx` (compose sets `VAD_MODEL_PATH`); locally run `scripts/fetch_vad_model.sh`.
-  The pool starts before SIP is ready (about 2 s per thread). Wire details: `docs/api/media-stream.asyncapi.yaml`.
+  The pool starts before SIP is ready: the per-thread models load in parallel (about 2 s whatever `VAD_THREADS` is) and
+  `/healthz` is already served (green) during that load, before SIP binds; readiness probes that need SIP should check
+  the SIP port, not only `/healthz`. Each call keeps up to 8 chunks in flight (FIFO, applied in
+  order) so a burst after an RTP gap is paid back within a few ticks. Wire details: `docs/api/media-stream.asyncapi.yaml`.
 - Metrics (`:9001/metrics`): `rtp_packets_out_total` = playout audio frames sent to rvoip (not silence);
   silence fill is counted in `rtp_silence_frames_out_total`.
   VAD: `vad_batches_total`, `vad_chunks_total`, `vad_errors_total`, `vad_chunks_skipped_total`, `vad_queue_overflow_total`,

@@ -61,7 +61,8 @@ async fn main() -> anyhow::Result<()> {
     );
     let vad_cfg = call_engine::vad::VadConfig::from_env()
         .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
-    // Loading the model takes about 2 s per thread: keep it off the async workers.
+    // Loading the models takes about 2 s (built in parallel): keep it off the async workers.
+    // /healthz is already served meanwhile, before SIP binds.
     let vad_pool = tokio::task::spawn_blocking(move || call_engine::vad::start_pool(&vad_cfg))
         .await
         .map_err(|e| anyhow::anyhow!("VAD startup task failed: {e}"))?;

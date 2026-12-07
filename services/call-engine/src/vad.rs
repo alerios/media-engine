@@ -21,15 +21,16 @@ impl VadConfig {
         Self::from_lookup(|k| std::env::var(k).ok(), cores)
     }
 
-    /// `VAD_THREADS` defaults to `max(1, cores / 8)`; valid range 1..=64.
+    /// `VAD_THREADS` defaults to `max(1, cores / 4)` (ruling R10: about 350 always-armed calls per
+    /// thread on a laptop core); valid range 1..=64.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>, cores: usize) -> Result<Self, String> {
         let model_path = get("VAD_MODEL_PATH")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let threads = match get("VAD_THREADS").map(|v| v.trim().to_string()) {
-            None => (cores / 8).max(1),
-            Some(v) if v.is_empty() => (cores / 8).max(1),
+            None => (cores / 4).max(1),
+            Some(v) if v.is_empty() => (cores / 4).max(1),
             Some(v) => match v.parse::<usize>() {
                 Ok(n) if (1..=MAX_THREADS).contains(&n) => n,
                 _ => return Err(format!("VAD_THREADS must be 1..={MAX_THREADS}")),
@@ -42,7 +43,8 @@ impl VadConfig {
     }
 }
 
-/// Loads the model and starts the pool. Blocks (about 2 s per thread): call from `spawn_blocking`.
+/// Loads the model and starts the pool. Blocks (about 2 s; the threads build their models in
+/// parallel): call from `spawn_blocking`.
 /// A load or smoke-run failure logs one error and returns `None` (the engine starts without VAD).
 pub fn start_pool(cfg: &VadConfig) -> Option<Arc<VadPool>> {
     let path = cfg.model_path.as_ref()?;
@@ -136,8 +138,10 @@ mod tests {
     fn defaults() {
         let c = cfg(&[], 32).unwrap();
         assert_eq!(c.model_path, None);
-        assert_eq!(c.threads, 4);
+        assert_eq!(c.threads, 8);
+        assert_eq!(cfg(&[], 14).unwrap().threads, 3);
         assert_eq!(cfg(&[], 4).unwrap().threads, 1);
+        assert_eq!(cfg(&[], 3).unwrap().threads, 1);
         assert_eq!(
             cfg(&[("VAD_MODEL_PATH", "  ")], 4).unwrap().model_path,
             None
