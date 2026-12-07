@@ -2,10 +2,12 @@
 //! (port of voice-jev's `TurnDetector`). No I/O and no model here.
 
 mod detector;
+mod params;
 mod pool;
 mod tract_model;
 
 pub use detector::{Detector, EndReason, VadEvent, VadParams, VadUpdate};
+pub use params::validate_params;
 pub use pool::{Model, ModelFactory, VadPool, VadSlot, VadStats};
 pub use tract_model::load_tract;
 

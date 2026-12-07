@@ -1,0 +1,122 @@
+//! Range checks for the `listen.vad` block (`VadParams`). The listen parser and any later
+//! per-turn update both use `validate_params`, so the limits live in one place.
+
+use crate::VadParams;
+
+/// Checks every field against its allowed range (bounds inclusive). Values need not be
+/// multiples of the 32 ms chunk. `trailing_ms` may not exceed `end_silence_ms`.
+pub fn validate_params(p: &VadParams) -> Result<(), String> {
+    if !(p.threshold > 0.0 && p.threshold < 1.0) {
+        return Err("vad.threshold must be greater than 0 and less than 1".into());
+    }
+    check_range("startMs", p.start_ms, 32, 2000)?;
+    if p.end_silence_ms != 0 {
+        check_range("endSilenceMs", p.end_silence_ms, 32, 10000)?;
+    }
+    check_range("preRollMs", p.pre_roll_ms, 0, 1000)?;
+    check_range("maxUtteranceMs", p.max_utterance_ms, 500, 30000)?;
+    check_range("progressMs", p.progress_ms, 32, 1000)?;
+    if p.trailing_ms > p.end_silence_ms {
+        return Err(format!(
+            "vad.trailingMs ({}) must not exceed vad.endSilenceMs ({})",
+            p.trailing_ms, p.end_silence_ms
+        ));
+    }
+    Ok(())
+}
+
+fn check_range(name: &str, value: u32, lo: u32, hi: u32) -> Result<(), String> {
+    if (lo..=hi).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("vad.{name} must be {lo}..={hi}, got {value}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_params;
+    use crate::VadParams;
+
+    fn with(f: impl FnOnce(&mut VadParams)) -> VadParams {
+        let mut p = VadParams::default();
+        f(&mut p);
+        p
+    }
+
+    #[test]
+    fn defaults_are_valid() {
+        assert!(validate_params(&VadParams::default()).is_ok());
+    }
+
+    #[test]
+    fn range_edges_are_accepted() {
+        let ok = |p: VadParams| validate_params(&p).is_ok();
+        assert!(ok(with(|p| p.threshold = 0.0001)));
+        assert!(ok(with(|p| p.threshold = 0.9999)));
+        assert!(ok(with(|p| p.start_ms = 32)));
+        assert!(ok(with(|p| p.start_ms = 2000)));
+        assert!(ok(with(|p| {
+            p.end_silence_ms = 0;
+            p.trailing_ms = 0;
+        })));
+        assert!(ok(with(|p| {
+            p.end_silence_ms = 32;
+            p.trailing_ms = 32;
+        })));
+        assert!(ok(with(|p| {
+            p.end_silence_ms = 10000;
+            p.trailing_ms = 10000;
+        })));
+        assert!(ok(with(|p| p.pre_roll_ms = 0)));
+        assert!(ok(with(|p| p.pre_roll_ms = 1000)));
+        assert!(ok(with(|p| p.max_utterance_ms = 500)));
+        assert!(ok(with(|p| p.max_utterance_ms = 30000)));
+        assert!(ok(with(|p| p.progress_ms = 32)));
+        assert!(ok(with(|p| p.progress_ms = 1000)));
+        // Not a multiple of the 32 ms chunk: accepted, the detector counts whole chunks.
+        assert!(ok(with(|p| p.start_ms = 250)));
+    }
+
+    #[test]
+    fn values_just_outside_ranges_are_rejected() {
+        let bad = |p: VadParams| validate_params(&p).is_err();
+        assert!(bad(with(|p| p.threshold = 0.0)));
+        assert!(bad(with(|p| p.threshold = 1.0)));
+        assert!(bad(with(|p| p.threshold = f32::NAN)));
+        assert!(bad(with(|p| p.start_ms = 31)));
+        assert!(bad(with(|p| p.start_ms = 2001)));
+        assert!(bad(with(|p| {
+            p.end_silence_ms = 16;
+            p.trailing_ms = 0;
+        })));
+        assert!(bad(with(|p| {
+            p.end_silence_ms = 10001;
+            p.trailing_ms = 10001;
+        })));
+        assert!(bad(with(|p| p.pre_roll_ms = 1001)));
+        assert!(bad(with(|p| p.max_utterance_ms = 499)));
+        assert!(bad(with(|p| p.max_utterance_ms = 30001)));
+        assert!(bad(with(|p| p.progress_ms = 31)));
+        assert!(bad(with(|p| p.progress_ms = 1001)));
+    }
+
+    #[test]
+    fn trailing_must_not_exceed_end_silence() {
+        assert!(validate_params(&with(|p| {
+            p.end_silence_ms = 600;
+            p.trailing_ms = 600;
+        }))
+        .is_ok());
+        assert!(validate_params(&with(|p| {
+            p.end_silence_ms = 600;
+            p.trailing_ms = 601;
+        }))
+        .is_err());
+        assert!(validate_params(&with(|p| {
+            p.end_silence_ms = 0;
+            p.trailing_ms = 32;
+        }))
+        .is_err());
+    }
+}
