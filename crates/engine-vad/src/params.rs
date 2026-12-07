@@ -103,20 +103,26 @@ mod tests {
 
     #[test]
     fn trailing_must_not_exceed_end_silence() {
-        assert!(validate_params(&with(|p| {
-            p.end_silence_ms = 600;
-            p.trailing_ms = 600;
-        }))
-        .is_ok());
-        assert!(validate_params(&with(|p| {
-            p.end_silence_ms = 600;
-            p.trailing_ms = 601;
-        }))
-        .is_err());
-        assert!(validate_params(&with(|p| {
-            p.end_silence_ms = 0;
-            p.trailing_ms = 32;
-        }))
-        .is_err());
+        assert!(
+            validate_params(&with(|p| {
+                p.end_silence_ms = 600;
+                p.trailing_ms = 600;
+            }))
+            .is_ok()
+        );
+        assert!(
+            validate_params(&with(|p| {
+                p.end_silence_ms = 600;
+                p.trailing_ms = 601;
+            }))
+            .is_err()
+        );
+        assert!(
+            validate_params(&with(|p| {
+                p.end_silence_ms = 0;
+                p.trailing_ms = 32;
+            }))
+            .is_err()
+        );
     }
 }

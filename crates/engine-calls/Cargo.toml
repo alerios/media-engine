@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 engine-common.workspace = true
+engine-vad.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
