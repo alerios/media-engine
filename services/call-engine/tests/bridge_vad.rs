@@ -338,3 +338,33 @@ async fn max_buffer_ms_playout_holds_whole_prompt() {
     assert_eq!(counter(&c.metrics, "playout_dropped_frames_total"), 0);
     assert_eq!(counter(&c.metrics, "stream_marks_total"), 1);
 }
+
+#[tokio::test]
+async fn vad_stream_restart_with_chunk_in_flight() {
+    let srv1 = server().await;
+    let mut srv2 = server().await;
+    let c = call(Some(pool()));
+    let caps = json!({"vad": true, "marks": true, "maxBufferMs": 2000});
+    c.bridge
+        .start_stream(lcfg(&srv1.url, true, Some(caps.clone())))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    feed(&c, silence(300)).await;
+    // Tone is under way (chunks in flight) when the stream is stopped and restarted.
+    feed(&c, tone(400)).await;
+    c.bridge.stop_stream().await;
+    c.bridge
+        .start_stream(lcfg(&srv2.url, true, Some(caps)))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(c.metrics.gauge_get("vad_streams_active"), 1);
+    feed(&c, silence(300)).await;
+    feed(&c, tone(1000)).await;
+    feed(&c, silence(1000)).await;
+    let t = texts(&drain(&mut srv2, Duration::from_millis(700)).await);
+    assert_eq!(vad_events(&t, "speechStart").len(), 1, "{t:?}");
+    assert_eq!(vad_events(&t, "speechEnd").len(), 1, "{t:?}");
+    assert_eq!(c.metrics.gauge_get("vad_streams_active"), 1);
+}

@@ -1309,6 +1309,21 @@ mod listen_config_tests {
     }
 
     #[test]
+    fn vad_disabled_block_is_plain_listen() {
+        let mut v = serde_json::json!({
+            "verb": "listen", "url": "ws://x/y", "sampleRate": 16000,
+            "vad": {"enabled": false}
+        });
+        let l = match engine_calls::actions::parse_actions(&v).remove(0) {
+            engine_calls::actions::Action::Listen(l) => l,
+            _ => panic!("not a listen"),
+        };
+        v["vad"] = serde_json::Value::Null;
+        let c = cfg(&l, true);
+        assert!(c.capabilities.is_none() && c.vad_params.is_none());
+    }
+
+    #[test]
     fn vad_capability_follows_the_pool() {
         let l = action(true, false, None);
         let c = cfg(&l, true);

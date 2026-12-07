@@ -451,7 +451,7 @@ async fn run(
             cmd = cmd_rx.recv() => match cmd {
                 Some(Cmd::StartStream(mut lc)) => {
                     if let Some(c) = connecting.take() { c.abort(); }
-                    active = None;
+                    if let Some(mut a) = active.take() { a.sync_drops(&metrics); }
                     generation += 1;
                     let (g, rate, tx) = (generation, lc.sample_rate, conn_tx.clone());
                     // Engine VAD only when the action asked for it AND the pool exists.
@@ -466,7 +466,7 @@ async fn run(
                 Some(Cmd::StopStream) => {
                     generation += 1;
                     if let Some(c) = connecting.take() { c.abort(); }
-                    active = None;
+                    if let Some(mut a) = active.take() { a.sync_drops(&metrics); }
                 }
                 Some(Cmd::Close) | None => break,
             },
@@ -476,6 +476,7 @@ async fn run(
                 match res {
                     Ok(stream) => {
                         let vad = cfg.vad_pool.as_deref().zip(vp);
+                        if let Some(mut a) = active.take() { a.sync_drops(&metrics); }
                         active = Some(Active::new(stream, rate, vad, &metrics));
                     }
                     Err(e) => emitter.emit(
