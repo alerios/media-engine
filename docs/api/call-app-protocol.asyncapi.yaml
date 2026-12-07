@@ -217,7 +217,7 @@ components:
         | `startMs` | 200 | 32..=2000 | Voiced run that confirms speech start |
         | `endSilenceMs` | 600 | 0 or 32..=10000 | Unvoiced run that ends the utterance; 0 = only `maxUtteranceMs` ends it |
         | `preRollMs` | 300 | 0..=1000 | Audio kept before the confirmed start |
-        | `maxUtteranceMs` | 12000 | 500..=30000 | Utterance cap, pre-roll included |
+        | `maxUtteranceMs` | 12000 | 500..=30000, above `preRollMs` | Utterance cap, pre-roll included |
         | `trailingMs` | `endSilenceMs` | 0..=`endSilenceMs` | Ending silence kept in the clip |
         | `progressMs` | 96 | 32..=1000 | Interval of `speaking` events while speech continues |
 

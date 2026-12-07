@@ -4,7 +4,8 @@
 use crate::{VadParams, VadUpdate};
 
 /// Checks every field against its allowed range (bounds inclusive). Values need not be
-/// multiples of the 32 ms chunk. `trailing_ms` may not exceed `end_silence_ms`.
+/// multiples of the 32 ms chunk. `trailing_ms` may not exceed `end_silence_ms`, and
+/// `max_utterance_ms` must be greater than `pre_roll_ms` (an utterance starts as the pre-roll).
 pub fn validate_params(p: &VadParams) -> Result<(), String> {
     if !(p.threshold > 0.0 && p.threshold < 1.0) {
         return Err("vad.threshold must be greater than 0 and less than 1".into());
@@ -16,6 +17,12 @@ pub fn validate_params(p: &VadParams) -> Result<(), String> {
     check_range("preRollMs", p.pre_roll_ms, 0, 1000)?;
     check_range("maxUtteranceMs", p.max_utterance_ms, 500, 30000)?;
     check_range("progressMs", p.progress_ms, 32, 1000)?;
+    if p.max_utterance_ms <= p.pre_roll_ms {
+        return Err(format!(
+            "vad.maxUtteranceMs ({}) must be greater than vad.preRollMs ({})",
+            p.max_utterance_ms, p.pre_roll_ms
+        ));
+    }
     if p.trailing_ms > p.end_silence_ms {
         return Err(format!(
             "vad.trailingMs ({}) must not exceed vad.endSilenceMs ({})",
@@ -159,6 +166,37 @@ mod tests {
         assert!(bad(with(|p| p.max_utterance_ms = 30001)));
         assert!(bad(with(|p| p.progress_ms = 31)));
         assert!(bad(with(|p| p.progress_ms = 1001)));
+    }
+
+    #[test]
+    fn max_utterance_must_exceed_pre_roll() {
+        // An utterance starts as the pre-roll ring: it must not already be at the cap.
+        let v = |pre, max| {
+            validate_params(&with(|p| {
+                p.pre_roll_ms = pre;
+                p.max_utterance_ms = max;
+            }))
+        };
+        assert!(v(500, 501).is_ok());
+        assert!(v(1000, 30000).is_ok());
+        let e = v(500, 500).unwrap_err();
+        assert_eq!(
+            e,
+            "vad.maxUtteranceMs (500) must be greater than vad.preRollMs (500)"
+        );
+        assert!(v(1000, 800).is_err());
+        // A per-turn update that lowers the cap is checked against the pre-roll in force.
+        let cur = with(|p| p.pre_roll_ms = 1000);
+        assert!(
+            validate_update(
+                &VadUpdate {
+                    max_utterance_ms: Some(900),
+                    ..Default::default()
+                },
+                &cur
+            )
+            .is_err()
+        );
     }
 
     #[test]

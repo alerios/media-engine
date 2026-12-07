@@ -461,7 +461,7 @@ components:
         armed: {type: boolean}
         reset: {type: boolean}
         endSilenceMs: {type: integer, description: 0 or 32..=10000}
-        maxUtteranceMs: {type: integer, description: 500..=30000}
+        maxUtteranceMs: {type: integer, description: 500..=30000 and above the per-call preRollMs}
         trailingMs: {type: integer, description: 0..=endSilenceMs}
     markEvent:
       type: object
