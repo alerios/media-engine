@@ -32,6 +32,10 @@
 #   LOAD_RESULTS_DIR                              default tests/load/results/<timestamp> (gitignored)
 #   VOICE_JEV_DIR=../voice-jev   TTS_PROVIDER=mock   DECISION_PROFILE (defaults to <provider>)   DECIDE_MAX_INFLIGHT
 #   STEP_PIDSTAT_SECS=1                           pidstat interval
+#   ENGINE_CORES=$(nproc)                         cores of the call-engine box, written to meta.json (the CPU limit is 70% of
+#                                                 this many cores); set it when the engine runs on another box (--no-stack)
+#   NO_BUILD=1                                    stack mode: no image build (up --no-build for call-engine; the sipp image
+#                                                 must already exist, or the sipp run builds it on first use)
 # Safety: only starts and kills its own processes; compose project media-engine-e2e only; never touches other containers.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -45,7 +49,7 @@ while [ $# -gt 0 ]; do
     --stop-at-first-fail) STOP_FIRST=1 ;;
     --no-stop-at-first-fail) STOP_FIRST=0 ;;
     --pass) PASS_NO="${2:?--pass needs 1 or 2}"; shift ;;
-    -h|--help) sed -n 2,35p "$0"; exit 0 ;;
+    -h|--help) sed -n "2,/^set -uo/{/^set -uo/d;p}" "$0"; exit 0 ;;
     --*) echo "unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -148,7 +152,7 @@ if [ "$STACK" = 1 ]; then
     waitfor http://127.0.0.1:8100/healthz voice-app 90
   fi
   if [ "${NO_BUILD:-0}" = 1 ]; then
-    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d call-engine || { STATUS=1; exit 1; }
+    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --no-build call-engine || { STATUS=1; exit 1; }
   else
     timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" build sipp || { STATUS=1; exit 1; }
     timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --build call-engine || { STATUS=1; exit 1; }
@@ -267,7 +271,7 @@ for N in $STEPS; do
   HELD_LAG=$((T0 - PS_START)); HELD_START=$(( (N + RATE - 1) / RATE + HELD_LAG )); HELD_END=$(( TOTAL / RATE + HELD_LAG ))
   printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s,"cores":%s}\n' \
     "$N" "$RATE" "$TOTAL" "${CREATED:-$TOTAL}" "${SUCC:-null}" "${FAILD:-null}" "$SIPP_RC" "$((T1 - T0))" "$PROVIDER" "$PASS_NO" \
-    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "$(nproc)" >"$D/meta.json"
+    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "${ENGINE_CORES:-$(nproc)}" >"$D/meta.json"
   echo "sipp rc=$SIPP_RC duration=$((T1 - T0))s; call logs: $(ls "$D/calls" | wc -l)"
 
   # judge this step alone (collect.py reads step-* dirs of a results dir: use a one-step view)
