@@ -2,8 +2,12 @@
 //! (port of voice-jev's `TurnDetector`). No I/O and no model here.
 
 mod detector;
+mod pool;
+mod tract_model;
 
 pub use detector::{Detector, EndReason, VadEvent, VadParams, VadUpdate};
+pub use pool::{Model, ModelFactory, VadPool, VadSlot, VadStats};
+pub use tract_model::load_tract;
 
 /// Sample rate the detector works at.
 pub const SAMPLE_RATE: u32 = 16000;

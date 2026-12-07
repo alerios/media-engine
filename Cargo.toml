@@ -36,6 +36,8 @@ tracing-subscriber = { version = "=0.3.23", features = ["json", "env-filter"] }
 uuid = { version = "=1.29.3", features = ["v4"] }
 thiserror = "=2.0.21"
 anyhow = "=1.0.105"
+# Silero VAD inference (pure Rust ONNX runtime), engine-vad only.
+tract-onnx = "=0.23.11"
 futures-util = "=0.3.34"
 url = "=2.5.9"
 # Fork tokens (HS256 JWT, hand-rolled verify): RustCrypto only, no ring/openssl.

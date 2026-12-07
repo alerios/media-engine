@@ -7,3 +7,4 @@ tests/load/results/
 __pycache__/
 .superpowers/
 .claude/
+models/
