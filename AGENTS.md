@@ -12,7 +12,7 @@ the rvoip core (`rvoip-sip` 0.5.1); see `docs/decisions/0002-rvoip-call-engine.m
 
 ```
 Cargo.toml, rust-toolchain.toml, deny.toml, .env.example
-crates/engine-{calls,stream,media,common}
+crates/engine-{calls,stream,vad,media,common}
 services/call-engine                    the engine: rvoip SIP+RTP, call control, bridge to the listen stream,
                                         anchor (B/C relay), media forks (SIP dial-in and WebSocket), fork_token, calls_api
 tools/echo-app                          CI-only jambonz app + /echo media socket
@@ -20,7 +20,8 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
 ```
 
 - `engine-calls`: app socket (jambonz envelope), routes (`APP_ROUTES`), call actions; runs in-process behind the `CallControl` trait.
-- `engine-stream`: listen stream (media socket), playout buffer.
+- `engine-stream`: listen stream (media socket), playout buffer (per-call cap, marks), ordered event queue.
+- `engine-vad`: Silero VAD v5 (tract, pure Rust): the per-call `Detector` state machine and the batched `VadPool` threads.
 - `engine-media`: only `resample` (rubato) remains; the crate name is kept for it.
 - `engine-common`: config, health/metrics, telemetry.
 
@@ -33,8 +34,9 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
   `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
   `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
   (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
-  on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused). An invalid `APP_ROUTES`
-  or outbound value makes the engine refuse to start.
+  on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused), and the optional engine VAD
+  pair `VAD_MODEL_PATH` (unset or empty = VAD not offered) and `VAD_THREADS` (1..=64, default max(1, cores/8)). An invalid
+  `APP_ROUTES`, outbound or `VAD_THREADS` value makes the engine refuse to start.
 
 ## Commands (all must pass; CI runs the same)
 
@@ -80,8 +82,22 @@ cargo deny check
   tick. On anchored calls the relay clones each frame into an `Arc<Vec>` when tapped, and the media fork allocates per
   frame (`to_vec()` per stream in `dual`, the mixed `Vec` in `mono`). These are EN6 items; the old "pooled `BytesMut`,
   no per-packet allocation" claim no longer holds.
+- Engine VAD and paced playout (opt-in per `listen`, hosted calls only; anchor B/C legs and forks are untouched). A `listen`
+  with `vad.enabled: true` (needs `sampleRate` 16000) runs Silero VAD in the engine, batched across calls on `VAD_THREADS`
+  threads on a 32 ms grid; the app then gets no continuous frames, only `{"event":"vad",...}` text events and ONE binary
+  message per utterance (`speechEnd` text, then L16 clip). `bidirectionalAudio.maxBufferMs` (2000..=60000, default 2000)
+  raises the playout cap so the app can send whole prompts; `{"type":"mark","name"}` is reported `played` or `cleared`
+  (`killAudio` clears), at most 32 outstanding marks per stream. The first metadata frame carries
+  `capabilities {vad, marks, maxBufferMs}` only when `vad` or `maxBufferMs` was asked for; `vad:false` there means the engine
+  has no model (`VAD_MODEL_PATH` unset or failed to load: logged once, the engine still starts) and the stream is the plain
+  continuous one. `vad: {enabled:false}` is a plain listen (no `capabilities`). A `listen` without either field is unchanged.
+  The model is Silero v5 ONNX, SHA-256 pinned in `scripts/fetch_vad_model.sh`, never committed: the Docker image fetches it
+  at build into `/opt/models/silero_vad.onnx` (compose sets `VAD_MODEL_PATH`); locally run `scripts/fetch_vad_model.sh`.
+  The pool starts before SIP is ready (about 2 s per thread). Wire details: `docs/api/media-stream.asyncapi.yaml`.
 - Metrics (`:9001/metrics`): `rtp_packets_out_total` = playout audio frames sent to rvoip (not silence);
   silence fill is counted in `rtp_silence_frames_out_total`.
+  VAD: `vad_batches_total`, `vad_chunks_total`, `vad_errors_total`, `vad_chunks_skipped_total`, `vad_queue_overflow_total`,
+  `vad_utterances_total`, `vad_streams_active` (gauge); streams: `stream_marks_total`, `stream_control_invalid_total`.
 - Ports: SIP 5060 UDP+TCP, RTP UDP 20000-20999 (even), health/metrics 9001 (also serves `/docs`), Calls API
   `127.0.0.1:9080` (bearer, on whenever `CALLS_API_TOKEN` is set), echo-app 8091, voice-app 8100, Decision Engine 8088.
 - Network exposure: SIP and RTP are public-facing (restrict sources in the SBC/router or security group). The

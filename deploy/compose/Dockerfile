@@ -35,6 +35,16 @@ RUN curl -fsSL -o /tmp/sipp.tar.gz https://github.com/SIPp/sipp/releases/downloa
 WORKDIR /work/tests/sipp
 ENTRYPOINT ["sipp"]
 
+# Silero VAD v5 ONNX model (MIT), fetched at build time and checked against the SHA-256 pinned in the script.
+# Never downloaded at run time; the engine reads it from VAD_MODEL_PATH (compose sets /opt/models/silero_vad.onnx).
+# digest: sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS model
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch_vad_model.sh /w/scripts/fetch_vad_model.sh
+RUN /w/scripts/fetch_vad_model.sh /opt/models/silero_vad.onnx
+
 # digest: sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update \
@@ -42,6 +52,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home engine
 COPY --from=build /out/ /usr/local/bin/
+COPY --from=model /opt/models/ /opt/models/
 USER engine
 # Pick the binary with the command, e.g. `echo-app`.
 CMD ["call-engine"]

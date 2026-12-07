@@ -61,6 +61,9 @@ services:
       - OUTBOUND_TO_ALLOW
       - OUTBOUND_MAX_CONCURRENT
       - OUTBOUND_CPS
+      # Engine VAD (opt-in per listen). The image ships the model; set VAD_MODEL_PATH= (empty) to switch VAD off.
+      - VAD_MODEL_PATH=${VAD_MODEL_PATH-/opt/models/silero_vad.onnx}
+      - VAD_THREADS
       - RUST_LOG
     healthcheck:
       <<: *health
