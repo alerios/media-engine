@@ -1,0 +1,13 @@
+//! Speech detection for the listen stream: a pure state machine over Silero probabilities
+//! (port of voice-jev's `TurnDetector`). No I/O and no model here.
+
+mod detector;
+
+pub use detector::{Detector, EndReason, VadEvent, VadParams, VadUpdate};
+
+/// Sample rate the detector works at.
+pub const SAMPLE_RATE: u32 = 16000;
+/// Samples per Silero step.
+pub const CHUNK: usize = 512;
+/// Milliseconds per chunk.
+pub const CHUNK_MS: u32 = 32;

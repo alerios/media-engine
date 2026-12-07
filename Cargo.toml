@@ -5,6 +5,7 @@ members = [
   "crates/engine-stream",
   "crates/engine-calls",
   "crates/engine-common",
+  "crates/engine-vad",
   "services/call-engine",
   "tools/echo-app",
 ]
@@ -50,6 +51,7 @@ engine-common = { path = "crates/engine-common" }
 engine-media = { path = "crates/engine-media" }
 engine-stream = { path = "crates/engine-stream" }
 engine-calls = { path = "crates/engine-calls" }
+engine-vad = { path = "crates/engine-vad" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
