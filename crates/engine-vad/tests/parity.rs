@@ -60,7 +60,7 @@ fn matches_voice_app_turn_detector() {
         return;
     };
     let t0 = std::time::Instant::now();
-    let mut factory = load_tract(&path).unwrap();
+    let factory = load_tract(&path).unwrap();
     eprintln!("load_tract (all buckets): {:?}", t0.elapsed());
     let mut model = factory().unwrap();
     let fixture: serde_json::Value =
@@ -127,7 +127,7 @@ fn batched_row_matches_single_row() {
         eprintln!("skipping batch parity: sox not installed");
         return;
     }
-    let mut factory = load_tract(&path).unwrap();
+    let factory = load_tract(&path).unwrap();
     let mut single = factory().unwrap();
     let mut batched = factory().unwrap();
     let pcm = caller_pcm("yes-book-it");

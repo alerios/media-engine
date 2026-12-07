@@ -95,9 +95,11 @@ pub fn load_tract(path: &Path) -> anyhow::Result<ModelFactory> {
         p.len() == 1 && p[0].is_finite(),
         "VAD model smoke run failed"
     );
-    let mut seed = Some(first);
+    // The smoke-run model serves the first thread; the others compile their own in parallel.
+    let seed = std::sync::Mutex::new(Some(first));
     Ok(Box::new(move || {
-        let m = match seed.take() {
+        let taken = seed.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let m = match taken {
             Some(m) => m,
             None => Tract::new(&path)?,
         };

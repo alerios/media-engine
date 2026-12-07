@@ -169,9 +169,9 @@ impl Drop for VadState {
 }
 
 impl VadState {
-    /// Hand the detector's next chunk (if it wants one) to the pool.
+    /// Hand every chunk the detector lets go (up to `MAX_IN_FLIGHT` in flight) to the pool.
     fn submit(&mut self) {
-        if let Some((g, chunk)) = self.det.next_for_inference() {
+        while let Some((g, chunk)) = self.det.next_for_inference() {
             self.slot.submit(g, chunk);
         }
     }

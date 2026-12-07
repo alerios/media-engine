@@ -6,7 +6,7 @@ mod params;
 mod pool;
 mod tract_model;
 
-pub use detector::{Detector, EndReason, VadEvent, VadParams, VadUpdate};
+pub use detector::{Detector, EndReason, MAX_IN_FLIGHT, VadEvent, VadParams, VadUpdate};
 pub use params::{merge_update, validate_params, validate_update};
 pub use pool::{Model, ModelFactory, VadPool, VadSlot, VadStats};
 pub use tract_model::load_tract;

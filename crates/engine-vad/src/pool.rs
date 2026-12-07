@@ -1,7 +1,7 @@
 //! Batched Silero inference on OS threads. Each thread owns one model and ticks on a fixed
 //! 32 ms grid; every tick it batches the chunks its slots submitted since the last tick.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -25,8 +25,8 @@ pub trait Model: Send + 'static {
     fn run(&mut self, input: &[f32], state: &mut [f32], batch: usize) -> anyhow::Result<Vec<f32>>;
 }
 
-/// Builds one model per pool thread.
-pub type ModelFactory = Box<dyn FnMut() -> anyhow::Result<Box<dyn Model>> + Send>;
+/// Builds one model per pool thread; called from several threads at once at startup.
+pub type ModelFactory = Box<dyn Fn() -> anyhow::Result<Box<dyn Model>> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VadStats {
@@ -56,12 +56,23 @@ pub struct VadPool {
 }
 
 impl VadPool {
-    /// Starts `threads` workers (at least one), each with its own model from `factory`.
-    pub fn start(mut factory: ModelFactory, threads: usize) -> anyhow::Result<Arc<VadPool>> {
+    /// Starts `threads` workers (at least one), each with its own model from `factory`. The
+    /// models are built in parallel, so startup takes about one model build whatever `threads` is.
+    pub fn start(factory: ModelFactory, threads: usize) -> anyhow::Result<Arc<VadPool>> {
         let counters = Arc::new(Counters::default());
+        let factory = &factory;
+        let models = std::thread::scope(|s| {
+            let builds: Vec<_> = (0..threads.max(1)).map(|_| s.spawn(factory)).collect();
+            builds
+                .into_iter()
+                .map(|b| {
+                    b.join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("VAD model build panicked")))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+        })?;
         let mut inboxes = Vec::new();
-        for i in 0..threads.max(1) {
-            let model = factory()?;
+        for (i, model) in models.into_iter().enumerate() {
             let (tx, rx) = mpsc::channel();
             let c = counters.clone();
             std::thread::Builder::new()
@@ -185,7 +196,9 @@ fn worker(mut model: Box<dyn Model>, rx: mpsc::Receiver<Msg>, counters: Arc<Coun
 }
 
 /// Runs everything submitted this tick. A slot appears at most once per batch (its chunks are
-/// sequential through its state), so a second request of the same slot waits for the next round.
+/// sequential through its state), so a second request of the same slot waits for the next round
+/// of the same tick; rounds keep submission order, and each round updates the row's state and
+/// context before the next one reads them.
 fn process(
     model: &mut dyn Model,
     rows: &mut HashMap<u64, Row>,
@@ -193,11 +206,15 @@ fn process(
     counters: &Counters,
 ) {
     reqs.retain(|r| rows.contains_key(&r.slot));
+    let mut members: HashSet<u64> = HashSet::new();
     while !reqs.is_empty() {
         let mut batch: Vec<Request> = Vec::new();
         let mut rest: Vec<Request> = Vec::new();
+        members.clear();
         for r in reqs {
-            if batch.len() < MAX_BATCH && !batch.iter().any(|b| b.slot == r.slot) {
+            // A slot whose earlier request was deferred must not jump ahead of it.
+            if batch.len() < MAX_BATCH && !members.contains(&r.slot) {
+                members.insert(r.slot);
                 batch.push(r);
             } else {
                 rest.push(r);

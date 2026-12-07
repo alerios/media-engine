@@ -255,3 +255,87 @@ fn disarm_drops_open_utterance() {
     let ev = run_from(&mut d, 7, &rep(0.0, 30));
     assert!(ev.is_empty());
 }
+
+#[test]
+fn several_in_flight_applied_in_order() {
+    let mut d = Detector::new(VadParams::default());
+    for i in 0..10 {
+        d.push(&chunk(i));
+    }
+    // Up to 8 chunks go out at once, oldest first.
+    let mut out = Vec::new();
+    while let Some((g, s)) = d.next_for_inference() {
+        out.push((g, s[0]));
+    }
+    assert_eq!(out.len(), 8);
+    for (i, (g, s0)) in out.iter().enumerate() {
+        assert_eq!(*g, 0);
+        assert_eq!(*s0, i as f32 / 32768.0);
+    }
+    assert_eq!(d.backlog(), 10);
+    // Seven voiced results (224 ms >= startMs 200): speechStart at the first voiced chunk.
+    let mut ev = Vec::new();
+    for _ in 0..7 {
+        ev.extend(d.on_prob(0, 0.9));
+    }
+    assert_eq!(ev, vec![VadEvent::SpeechStart { ms: 0 }]);
+    assert_eq!(d.backlog(), 3);
+    // One slot freed per result: chunks 8 and 9 go out now, in order.
+    let (_, s) = d.next_for_inference().unwrap();
+    assert_eq!(s[0], 8.0 / 32768.0);
+    let (_, s) = d.next_for_inference().unwrap();
+    assert_eq!(s[0], 9.0 / 32768.0);
+    assert!(d.next_for_inference().is_none());
+    let mut ev = Vec::new();
+    for _ in 0..3 {
+        ev.extend(d.on_prob(0, 0.9));
+    }
+    // Speech went on in order: 10 voiced chunks, speaking at 320 ms.
+    assert_eq!(ev, vec![VadEvent::Speaking { ms: 320 }]);
+    assert_eq!(d.backlog(), 0);
+    // A result with nothing in flight is ignored.
+    assert!(d.on_prob(0, 0.9).is_empty());
+}
+
+#[test]
+fn reset_with_several_in_flight_ignores_all_stale() {
+    let mut d = Detector::new(VadParams::default());
+    for i in 0..6 {
+        d.push(&chunk(i));
+    }
+    let mut n = 0;
+    while d.next_for_inference().is_some() {
+        n += 1;
+    }
+    assert_eq!(n, 6);
+    d.apply(&VadUpdate {
+        reset: true,
+        ..VadUpdate::default()
+    });
+    assert_eq!(d.backlog(), 0);
+    for _ in 0..6 {
+        assert!(d.on_prob(0, 0.9).is_empty());
+    }
+    // The new generation starts clean: 7 voiced chunks start speech at ms 0.
+    let ev = run(&mut d, &rep(0.9, 7));
+    assert_eq!(ev, vec![VadEvent::SpeechStart { ms: 0 }]);
+}
+
+#[test]
+fn disarm_with_several_in_flight_waits_for_all_results() {
+    let mut d = Detector::new(VadParams::default());
+    for i in 0..3 {
+        d.push(&chunk(i));
+    }
+    while d.next_for_inference().is_some() {}
+    d.apply(&VadUpdate {
+        armed: Some(false),
+        ..VadUpdate::default()
+    });
+    assert!(d.on_prob(0, 0.9).is_empty());
+    assert!(d.on_prob(0, 0.9).is_empty());
+    assert_eq!(d.backlog(), 3);
+    assert!(d.on_prob(0, 0.9).is_empty());
+    // Last result in: the queue drained to the ring.
+    assert_eq!(d.backlog(), 0);
+}

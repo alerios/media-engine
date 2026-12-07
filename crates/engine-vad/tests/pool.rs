@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use engine_vad::{Model, VadPool, VadSlot};
 
-type Factory = Box<dyn FnMut() -> anyhow::Result<Box<dyn Model>> + Send>;
+type Factory = engine_vad::ModelFactory;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -223,4 +223,122 @@ async fn model_panic_answers_zero_counts_and_thread_survives() {
     assert_eq!(pool.stats().errors, 1);
     a.submit(1, chunk(0.5));
     assert_eq!(next(&mut a).await, (1, 0.6));
+}
+
+#[tokio::test]
+async fn same_slot_several_requests_one_tick_in_order() {
+    // FirstInput answers context[0] = sample 448 of the previous chunk of that slot.
+    let (pool, batches, times) = pool(Mode::FirstInput, 1);
+    let mut s = pool.open();
+    let mut other = pool.open();
+    // Align with the grid: right after a tick answers, the next one is ~32 ms away.
+    other.submit(0, chunk(0.0));
+    next(&mut other).await;
+    batches.lock().unwrap().clear();
+    times.lock().unwrap().clear();
+    for k in 1..=4 {
+        s.submit(1, chunk(k as f32));
+    }
+    other.submit(1, chunk(9.0));
+    let mut got = Vec::new();
+    for _ in 0..4 {
+        got.push(next(&mut s).await);
+    }
+    // In order, each with the previous chunk's tail as context.
+    assert_eq!(got, vec![(1, 0.0), (1, 1.0), (1, 2.0), (1, 3.0)]);
+    assert_eq!(next(&mut other).await, (1, 0.0));
+    // One tick: four rounds back to back (the first carries the other slot too).
+    let b = batches.lock().unwrap().clone();
+    assert_eq!(b, vec![2, 1, 1, 1], "{b:?}");
+    let t = times.lock().unwrap().clone();
+    assert!(t[3].duration_since(t[0]) < Duration::from_millis(16));
+    // State carries over between rounds of one tick.
+    let (pool, _, _) = self::pool(Mode::EchoState, 1);
+    let mut e = pool.open();
+    for _ in 0..3 {
+        e.submit(5, chunk(0.0));
+    }
+    for want in [1.0, 2.0, 3.0] {
+        assert_eq!(next(&mut e).await, (5, want));
+    }
+}
+
+/// Bridge-style loop over the real pool: RTP arrives in bursts (one 1 s burst after a gap, then
+/// 5 frames every 100 ms for 5 s). With several chunks in flight the backlog pays back.
+#[tokio::test]
+async fn bursty_arrival_catches_up_without_skips() {
+    use engine_vad::{Detector, VadParams};
+    let (pool, _, _) = pool(Mode::Energy, 1);
+    let mut slot = pool.open();
+    let mut det = Detector::new(VadParams::default());
+    let frame = vec![100i16; 320]; // 20 ms at 16 kHz
+    let mut skipped = 0;
+    let mut max_late = 0;
+    let start = tokio::time::Instant::now();
+    let pump = |det: &mut Detector, slot: &VadSlot| {
+        while let Some((g, c)) = det.next_for_inference() {
+            slot.submit(g, c);
+        }
+    };
+    for burst in 0..51u32 {
+        let frames = if burst == 0 { 50 } else { 5 };
+        for _ in 0..frames {
+            det.push(&frame);
+        }
+        skipped += det.skip_backlog();
+        pump(&mut det, &slot);
+        let until = start + Duration::from_millis(100 * u64::from(burst + 1));
+        loop {
+            tokio::select! {
+                r = slot.results().recv() => {
+                    let (g, p) = r.expect("open");
+                    det.on_prob(g, p);
+                    pump(&mut det, &slot);
+                }
+                _ = tokio::time::sleep_until(until) => break,
+            }
+        }
+        // Backlog right before the next burst, once the 1 s burst has had 500 ms to drain.
+        if burst >= 5 {
+            max_late = max_late.max(det.backlog());
+        }
+    }
+    let until = tokio::time::Instant::now() + Duration::from_millis(300);
+    while det.backlog() > 0 {
+        tokio::select! {
+            r = slot.results().recv() => {
+                let (g, p) = r.expect("open");
+                det.on_prob(g, p);
+                pump(&mut det, &slot);
+            }
+            _ = tokio::time::sleep_until(until) => break,
+        }
+    }
+    assert_eq!(skipped, 0);
+    assert_eq!(det.backlog(), 0);
+    assert!(max_late <= 1, "backlog before a burst reached {max_late}");
+}
+
+#[tokio::test]
+async fn models_are_built_in_parallel() {
+    // Each model takes 300 ms to build: 4 threads in series would take 1.2 s.
+    let f: Factory = Box::new(|| {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(Box::new(Fake {
+            mode: Mode::Energy,
+            batches: Arc::default(),
+            times: Arc::default(),
+            failed: false,
+        }) as Box<dyn Model>)
+    });
+    let t = Instant::now();
+    let pool = VadPool::start(f, 4).unwrap();
+    let took = t.elapsed();
+    assert!(took < Duration::from_millis(900), "start took {took:?}");
+    let mut s = pool.open();
+    s.submit(1, chunk(0.5));
+    assert_eq!(next(&mut s).await, (1, 0.9));
+    // A failing build fails the start.
+    let bad: Factory = Box::new(|| anyhow::bail!("no model"));
+    assert!(VadPool::start(bad, 3).is_err());
 }

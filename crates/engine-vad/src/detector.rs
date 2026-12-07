@@ -4,6 +4,9 @@ use crate::{CHUNK, CHUNK_MS};
 
 /// Chunks waiting (not in flight) beyond this many get probability 0 in `skip_backlog` (about 1 s).
 const BACKLOG_KEEP: usize = 31;
+/// Chunks of one call handed to the model at once. More than one lets a call pay back lost
+/// ticks (an RTP burst after a gap, a late resubmit): the pool runs them in order within a tick.
+pub const MAX_IN_FLIGHT: usize = 8;
 const SAMPLES_PER_MS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,9 +74,16 @@ pub enum VadEvent {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Waiting,
+    InFlight,
+    Done(f32),
+}
+
 struct Chunk {
     samples: Vec<i16>,
-    prob: Option<f32>,
+    stage: Stage,
 }
 
 pub struct Detector {
@@ -81,10 +91,12 @@ pub struct Detector {
     armed: bool,
     generation: u64,
     leftover: Vec<i16>,
-    /// Front chunk is in flight when `in_flight` is set.
+    /// FIFO; chunks go in flight oldest first, so results (which come back in submission order)
+    /// always belong to the oldest in-flight chunk.
     queue: VecDeque<Chunk>,
-    in_flight: bool,
-    ring: Vec<i16>,
+    in_flight: usize,
+    /// Pre-roll: the last `ring_len()` samples, always full (zeros at the start).
+    ring: VecDeque<i16>,
     t_ms: u64,
     in_speech: bool,
     voiced_run: u64,
@@ -102,8 +114,8 @@ impl Detector {
             generation: 0,
             leftover: Vec::new(),
             queue: VecDeque::new(),
-            in_flight: false,
-            ring: Vec::new(),
+            in_flight: 0,
+            ring: VecDeque::new(),
             t_ms: 0,
             in_speech: false,
             voiced_run: 0,
@@ -132,11 +144,19 @@ impl Detector {
         self.params.pre_roll_ms as usize * SAMPLES_PER_MS
     }
 
+    /// Chunks queued (waiting, in flight, or answered but behind an unanswered one).
+    pub fn backlog(&self) -> usize {
+        self.queue.len()
+    }
+
     fn clear_state(&mut self) {
         self.leftover.clear();
         self.queue.clear();
-        self.in_flight = false;
-        self.ring = vec![0; self.ring_len()];
+        self.in_flight = 0;
+        let n = self.ring_len();
+        self.ring.clear();
+        self.ring.reserve(n + CHUNK);
+        self.ring.resize(n, 0);
         self.t_ms = 0;
         self.drop_utterance();
     }
@@ -166,62 +186,71 @@ impl Detector {
             } else {
                 self.queue.push_back(Chunk {
                     samples: c.to_vec(),
-                    prob: None,
+                    stage: Stage::Waiting,
                 });
             }
         }
     }
 
+    /// The oldest waiting chunk, while fewer than [`MAX_IN_FLIGHT`] are in flight. Call until
+    /// `None` to hand out everything that may go.
     pub fn next_for_inference(&mut self) -> Option<(u64, Vec<f32>)> {
-        if !self.armed || self.in_flight {
+        if !self.armed || self.in_flight >= MAX_IN_FLIGHT {
             return None;
         }
-        let front = self.queue.front()?;
-        if front.prob.is_some() {
-            return None;
-        }
-        self.in_flight = true;
+        // In-flight and answered chunks sit ahead of the waiting ones, except chunks preset by
+        // `skip_backlog`, which sit behind them.
+        let c = self
+            .queue
+            .iter_mut()
+            .skip(self.in_flight)
+            .find(|c| c.stage == Stage::Waiting)?;
+        c.stage = Stage::InFlight;
+        self.in_flight += 1;
         Some((
             self.generation,
-            front
-                .samples
-                .iter()
-                .map(|&s| f32::from(s) / 32768.0)
-                .collect(),
+            c.samples.iter().map(|&s| f32::from(s) / 32768.0).collect(),
         ))
     }
 
+    /// The result for the oldest in-flight chunk. Answered chunks at the front are applied in
+    /// order; a stale generation (or nothing in flight) is ignored.
     pub fn on_prob(&mut self, generation: u64, prob: f32) -> Vec<VadEvent> {
         let mut events = Vec::new();
-        if generation != self.generation || !self.in_flight {
+        if generation != self.generation || self.in_flight == 0 {
             return events;
         }
-        self.in_flight = false;
+        self.in_flight -= 1;
+        if let Some(c) = self.queue.iter_mut().find(|c| c.stage == Stage::InFlight) {
+            c.stage = Stage::Done(prob);
+        }
         if !self.armed {
-            self.drain_to_ring();
+            // Disarmed while chunks were in flight: drain once the last result is in.
+            if self.in_flight == 0 {
+                self.drain_to_ring();
+            }
             return events;
         }
-        if let Some(c) = self.queue.front_mut() {
-            c.prob = Some(prob);
-        }
-        while self.queue.front().is_some_and(|c| c.prob.is_some()) {
+        while let Some(Stage::Done(p)) = self.queue.front().map(|c| c.stage) {
             let Some(c) = self.queue.pop_front() else {
                 break;
             };
-            self.apply_chunk(&c.samples, c.prob, &mut events);
+            self.apply_chunk(&c.samples, Some(p), &mut events);
         }
         events
     }
 
     /// Give waiting chunks beyond about 1 s probability 0 so a slow model cannot fall behind.
     pub fn skip_backlog(&mut self) -> usize {
-        let first_waiting = usize::from(self.in_flight);
         let mut skipped = 0;
-        for c in self.queue.iter_mut().skip(first_waiting + BACKLOG_KEEP) {
-            if c.prob.is_none() {
-                c.prob = Some(0.0);
-                skipped += 1;
-            }
+        for c in self
+            .queue
+            .iter_mut()
+            .filter(|c| c.stage == Stage::Waiting)
+            .skip(BACKLOG_KEEP)
+        {
+            c.stage = Stage::Done(0.0);
+            skipped += 1;
         }
         skipped
     }
@@ -246,7 +275,7 @@ impl Detector {
         {
             self.armed = armed;
             self.drop_utterance();
-            if !armed && !self.in_flight {
+            if !armed && self.in_flight == 0 {
                 self.drain_to_ring();
             }
         }
@@ -260,9 +289,10 @@ impl Detector {
         }
     }
 
+    /// O(chunk): the deque drops from the front without moving the rest.
     fn push_ring(&mut self, chunk: &[i16]) {
         let n = self.ring_len();
-        self.ring.extend_from_slice(chunk);
+        self.ring.extend(chunk.iter().copied());
         let excess = self.ring.len().saturating_sub(n);
         self.ring.drain(..excess);
     }
@@ -285,7 +315,10 @@ impl Detector {
                 self.silence_run = 0;
                 self.speech_ms = self.voiced_run;
                 self.last_speaking = self.voiced_run;
-                self.utterance = self.ring.clone();
+                let (a, b) = self.ring.as_slices();
+                self.utterance.clear();
+                self.utterance.extend_from_slice(a);
+                self.utterance.extend_from_slice(b);
                 events.push(VadEvent::SpeechStart {
                     ms: self.t_ms - self.voiced_run,
                 });
