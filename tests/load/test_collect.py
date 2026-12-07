@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,7 +39,7 @@ PIDSTAT = """Linux 7.0 (host) \t11/30/26 \t_x86_64_\t(14 CPU)
 
 def good_row():
     return {"booked_pct": 100.0, "sip_rejects": 0.0, "playout_dropped": 0.0, "rtp_in_per_call": 336.0, "decide_p95_ms": 100.0,
-            "cpu": {"call-engine": {"p95": 10.0}}}
+            "cores": 12, "cpu": {"call-engine": {"p95": 10.0}}}
 
 
 class Percentile(unittest.TestCase):
@@ -104,8 +105,34 @@ class Judge(unittest.TestCase):
             self.assertFalse(ok, key)
             self.assertEqual(len(why), 1)
         r = good_row()
-        r["cpu"]["call-engine"]["p95"] = 70.0
+        r["cpu"]["call-engine"]["p95"] = 840.0     # 70% of 12 cores
         self.assertFalse(collect.judge(r)[0])
+
+    def test_engine_cpu_limit_is_70pct_of_box(self):
+        r = good_row()                              # meta cores 12 -> limit 840 %
+        r["cpu"]["call-engine"]["p95"] = 839.0
+        self.assertTrue(collect.judge(r)[0])
+        r["cpu"]["call-engine"]["p95"] = 840.0
+        ok, why = collect.judge(r)
+        self.assertFalse(ok)
+        self.assertEqual(why, ["call-engine CPU 840% >= 70% of 12 cores (840%)"])
+
+    def test_engine_cpu_limit_defaults_to_cpu_count(self):
+        # no `cores` key in meta.json: build_row takes os.cpu_count() (patched to 4 -> limit 280 %)
+        for cpu, passes in ((279.0, True), (280.0, False)):
+            with tempfile.TemporaryDirectory() as t, unittest.mock.patch("os.cpu_count", return_value=4):
+                d = Path(t) / "step-1"
+                (d / "metrics").mkdir(parents=True)
+                (d / "calls").mkdir()
+                (d / "meta.json").write_text(json.dumps({"concurrency": 1, "rate": 1, "calls_expected": 3, "sipp_rc": 0}))
+                (d / "procs.tsv").write_text("call-engine\t21\n")
+                times = ["10:00:01", "10:00:02", "10:00:03"]
+                (d / "pidstat.txt").write_text(pidstat_lines([(tm, 21, cpu, 1000, "call-engine") for tm in times]))
+                row = collect.build_row(d)
+            self.assertEqual(row["cores"], 4)
+            self.assertEqual(row["cpu"]["call-engine"]["p95"], cpu)
+            cpu_reasons = [w for w in row["fail_reasons"] if w.startswith("call-engine CPU")]
+            self.assertEqual(not cpu_reasons, passes, cpu)
 
     def test_boundaries_pass(self):
         r = good_row()

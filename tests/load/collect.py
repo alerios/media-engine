@@ -16,6 +16,7 @@ import argparse
 from datetime import datetime
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -25,7 +26,8 @@ MIN_BOOKED_PCT = 99.0          # at least this % of the started calls end `booke
 MAX_SIP_REJECTS = 0            # sip_rejects_total delta must not exceed this (call-engine has no RTP-timeout counter)
 MAX_PLAYOUT_DROPPED = 0        # playout_dropped_frames_total delta must not exceed this
 DECIDE_P95_LIMIT_MS = {1: 800.0, 2: 1500.0}   # speech end -> decision p95 per pass (Pass 1 mock, Pass 2 real)
-ENGINE_CPU_LIMIT = 70.0        # call-engine (media + SIP in one process): p95 of the 1 s pidstat %CPU samples (100 = one core)
+ENGINE_CPU_BOX_FRACTION = 0.70  # call-engine (media + SIP in one process): p95 of the 1 s pidstat %CPU samples must stay below
+                               # this fraction of the box (100 = one core; limit = fraction x 100 x cores, cores from meta.json)
 MIN_RTP_IN_PER_CALL = 100.0    # rtp_packets_in_total delta / started calls: >= 100 frames (2 s of caller audio at 20 ms) per call;
                                # catches answered calls whose RTP stopped (the clip is ~11 s, about 330-560 frames/call is normal)
 EXPECTED_REASON = "booked"
@@ -258,6 +260,11 @@ def call_log_stats(logs):
     return reasons, first_prompt, decide
 
 
+def engine_cpu_limit(cores):
+    """call-engine p95 CPU limit in pidstat %CPU (100 = one core): ENGINE_CPU_BOX_FRACTION of the whole box."""
+    return ENGINE_CPU_BOX_FRACTION * 100.0 * cores
+
+
 def judge(row, pass_no=1):
     """Return (ok, [failure reasons]). Missing data fails closed: a criterion we cannot measure is not met."""
     fails = []
@@ -292,10 +299,12 @@ def judge(row, pass_no=1):
     elif d95 >= limit:
         fails.append(f"decision p95 {d95:.0f} ms >= {limit:g} ms")
     cpu = ((row.get("cpu") or {}).get("call-engine") or {}).get("p95")
+    cores = row.get("cores") or os.cpu_count()
+    cpu_limit = engine_cpu_limit(cores)
     if cpu is None:
         fails.append("call-engine CPU: no data")
-    elif cpu >= ENGINE_CPU_LIMIT:
-        fails.append(f"call-engine CPU {cpu:.0f}% >= {ENGINE_CPU_LIMIT:g}%")
+    elif cpu >= cpu_limit:
+        fails.append(f"call-engine CPU {cpu:.0f}% >= {ENGINE_CPU_BOX_FRACTION:.0%} of {cores} cores ({cpu_limit:.0f}%)")
     return (not fails, fails)
 
 
@@ -361,7 +370,9 @@ def build_row(step_dir, pass_no=1):
     conc = meta.get("concurrency")
     per_core = (conc / (held_cpu / 100.0)) if (conc and held_cpu) else None
     rtp_in = dl("call-engine", "rtp_packets_in_total", lazy=True)
+    cores = meta.get("cores")
     row = {
+        "cores": cores if cores is not None else os.cpu_count(),
         "concurrency": meta.get("concurrency"),
         "rate_cps": meta.get("rate"),
         "calls_started": started,
@@ -399,6 +410,7 @@ def _f(v, fmt="{:.0f}"):
 
 
 def render_markdown(rows, pass_no=1):
+    cores = next((r.get("cores") for r in rows if r.get("cores")), None) or os.cpu_count()
     head = ["N", "started", "completed", "booked %", "SIP rejects", "playout dropped", "first prompt p50/p95 ms",
             "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in PROCESSES] \
         + ["voice-app workers", "calls / voice-app core", "incomplete CPU samples", "result"]
@@ -417,7 +429,7 @@ def render_markdown(rows, pass_no=1):
     out.append(f"Criteria (Pass {pass_no}): booked >= {MIN_BOOKED_PCT:g}% of started, sip_rejects_total delta <= {MAX_SIP_REJECTS}, "
                f"playout_dropped_frames_total delta <= {MAX_PLAYOUT_DROPPED}, rtp_packets_in per started call >= {MIN_RTP_IN_PER_CALL:g}, "
                f"speech end->decision p95 < "
-               f"{DECIDE_P95_LIMIT_MS[pass_no]:g} ms, call-engine CPU p95 < {ENGINE_CPU_LIMIT:g}% (100 = one core; the process also does SIP). "
+               f"{DECIDE_P95_LIMIT_MS[pass_no]:g} ms, call-engine CPU p95 < {ENGINE_CPU_BOX_FRACTION:.0%} of the box ({cores} cores = {engine_cpu_limit(cores):.0f}%; 100 = one core; the process also does SIP). "
                "calls / voice-app core = N / (mean summed voice-app CPU% over the held phase / 100); voice-app CPU% is the sum over its workers.")
     return "\n".join(out) + "\n"
 

@@ -147,8 +147,12 @@ if [ "$STACK" = 1 ]; then
       exec uv run uvicorn --factory voice_app.app:create_app --host 127.0.0.1 --port 8100 ) >"$WORK/voice-app.log" 2>&1 & PIDS+=($!)
     waitfor http://127.0.0.1:8100/healthz voice-app 90
   fi
-  timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" build sipp || { STATUS=1; exit 1; }
-  timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --build call-engine || { STATUS=1; exit 1; }
+  if [ "${NO_BUILD:-0}" = 1 ]; then
+    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d call-engine || { STATUS=1; exit 1; }
+  else
+    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" build sipp || { STATUS=1; exit 1; }
+    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --build call-engine || { STATUS=1; exit 1; }
+  fi
 fi
 for s in $ENGINE_SVCS; do waitfor "http://${ENGINE_METRICS_HOST}:${s#*:}/healthz" "engine ${s%%:*}" 60; done
 if [ "$VOICEAPP_WORKERS" -gt 1 ] || [ -n "${VOICEAPP_METRICS_URLS:-}" ]; then
@@ -261,9 +265,9 @@ for N in $STEPS; do
   # Held phase (for calls per voice-app core), in seconds after pidstat started (collect.py reads each sample's Time column): from when N calls are up
   # (arrivals at RATE/s reach N after ceil(N/RATE) s, plus the lag SIPp took to start) to the last arrival (TOTAL/RATE s).
   HELD_LAG=$((T0 - PS_START)); HELD_START=$(( (N + RATE - 1) / RATE + HELD_LAG )); HELD_END=$(( TOTAL / RATE + HELD_LAG ))
-  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s}\n' \
+  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s,"cores":%s}\n' \
     "$N" "$RATE" "$TOTAL" "${CREATED:-$TOTAL}" "${SUCC:-null}" "${FAILD:-null}" "$SIPP_RC" "$((T1 - T0))" "$PROVIDER" "$PASS_NO" \
-    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" >"$D/meta.json"
+    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "$(nproc)" >"$D/meta.json"
   echo "sipp rc=$SIPP_RC duration=$((T1 - T0))s; call logs: $(ls "$D/calls" | wc -l)"
 
   # judge this step alone (collect.py reads step-* dirs of a results dir: use a one-step view)
