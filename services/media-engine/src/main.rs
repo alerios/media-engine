@@ -35,7 +35,9 @@ const HEALTH_ENV_LEGACY: &str = "CALL_ENGINE_HEALTH";
 fn health_bind(get: impl Fn(&str) -> Option<String>) -> (SocketAddr, Option<&'static str>) {
     let default: SocketAddr = "0.0.0.0:9001".parse().unwrap();
     for key in [HEALTH_ENV, HEALTH_ENV_LEGACY] {
-        let Some(v) = get(key).filter(|v| !v.trim().is_empty()) else { continue };
+        let Some(v) = get(key).filter(|v| !v.trim().is_empty()) else {
+            continue;
+        };
         return match v.trim().parse() {
             Ok(a) => (a, Some(key)),
             Err(_) => {
@@ -195,8 +197,10 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: std::collections::HashMap<String, String> =
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k| m.get(k).cloned()
     }
 
@@ -206,19 +210,32 @@ mod tests {
         assert_eq!(health_bind(env(&[])), (def, None));
         assert_eq!(
             health_bind(env(&[("CALL_ENGINE_HEALTH", "127.0.0.1:9101")])),
-            ("127.0.0.1:9101".parse().unwrap(), Some("CALL_ENGINE_HEALTH"))
+            (
+                "127.0.0.1:9101".parse().unwrap(),
+                Some("CALL_ENGINE_HEALTH")
+            )
         );
         assert_eq!(
             health_bind(env(&[
                 ("MEDIA_ENGINE_HEALTH", "127.0.0.1:9201"),
                 ("CALL_ENGINE_HEALTH", "127.0.0.1:9101")
             ])),
-            ("127.0.0.1:9201".parse().unwrap(), Some("MEDIA_ENGINE_HEALTH"))
+            (
+                "127.0.0.1:9201".parse().unwrap(),
+                Some("MEDIA_ENGINE_HEALTH")
+            )
         );
         assert_eq!(
-            health_bind(env(&[("MEDIA_ENGINE_HEALTH", " "), ("CALL_ENGINE_HEALTH", "127.0.0.1:9101")])).1,
+            health_bind(env(&[
+                ("MEDIA_ENGINE_HEALTH", " "),
+                ("CALL_ENGINE_HEALTH", "127.0.0.1:9101")
+            ]))
+            .1,
             Some("CALL_ENGINE_HEALTH")
         );
-        assert_eq!(health_bind(env(&[("MEDIA_ENGINE_HEALTH", "nope")])), (def, Some("MEDIA_ENGINE_HEALTH")));
+        assert_eq!(
+            health_bind(env(&[("MEDIA_ENGINE_HEALTH", "nope")])),
+            (def, Some("MEDIA_ENGINE_HEALTH"))
+        );
     }
 }
