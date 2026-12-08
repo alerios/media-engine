@@ -1,6 +1,6 @@
 //! Engine VAD and paced playout through the bridge, with a fake Silero model (no model file).
 
-use call_engine::bridge::{
+use media_engine::bridge::{
     AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeHandle, CallMediaIo, spawn,
 };
 use engine_common::health::Metrics;

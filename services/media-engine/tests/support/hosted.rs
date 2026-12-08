@@ -3,8 +3,8 @@
 //! `pause`, so the call stays up until something ends it.
 #![allow(dead_code)]
 
-use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
-use call_engine::engine::{Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe};
+use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
+use media_engine::engine::{Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe};
 use engine_calls::routes::Routes;
 use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;

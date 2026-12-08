@@ -413,7 +413,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "call-engine"
+name = "media-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",

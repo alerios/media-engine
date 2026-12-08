@@ -4,9 +4,9 @@
 
 mod support;
 
-use call_engine::anchor::ReinviteSignal;
-use call_engine::fork_token::{self, ClaimNames, ForkTokenError};
-use call_engine::forks::{DetachedBy, ForkKind, RateLimiter};
+use media_engine::anchor::ReinviteSignal;
+use media_engine::fork_token::{self, ClaimNames, ForkTokenError};
+use media_engine::forks::{DetachedBy, ForkKind, RateLimiter};
 use rvoip_sip::StreamDirection;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -381,12 +381,12 @@ async fn attach_waits_for_both_legs_and_needs_a_key() {
         .expect("live now");
 
     // no key configured: every dial-in refused 503
-    use call_engine::forks::ForkDoor;
+    use media_engine::forks::ForkDoor;
     let door = ForkDoor::new(
         std::sync::Arc::new(fork_token::Hs256Verifier::new(Vec::new())),
         rig.anchor.registry().clone(),
         rig.metrics.clone(),
-        std::sync::Arc::new(call_engine::anchor_headers::HeaderNames::default()),
+        std::sync::Arc::new(media_engine::anchor_headers::HeaderNames::default()),
     );
     let rej = door
         .handle_dialin(Box::new(Invite::good()))
@@ -699,7 +699,7 @@ async fn ending_call_refuses_new_forks() {
 /// token); empty stays "not configured"; the error never contains the key.
 #[test]
 fn short_token_key_is_refused_at_startup() {
-    use call_engine::fork_token::{ForkVerifier, Hs256Verifier, MIN_KEY_BYTES};
+    use media_engine::fork_token::{ForkVerifier, Hs256Verifier, MIN_KEY_BYTES};
     assert_eq!(MIN_KEY_BYTES, 32);
     let short = "s3cr3t-but-only-31-bytes-long!!";
     assert_eq!(short.len(), 31);
@@ -853,7 +853,7 @@ async fn detach_sends_bye_and_counts_once() {
 /// are refused; the key rule is unchanged.
 #[test]
 fn claim_names_from_lookup() {
-    use call_engine::fork_token::{ForkVerifier, Hs256Verifier};
+    use media_engine::fork_token::{ForkVerifier, Hs256Verifier};
     let env = |pairs: &'static [(&'static str, &'static str)]| {
         move |k: &str| {
             pairs
@@ -919,7 +919,7 @@ fn reserved_claim_names_rejected() {
         let e = ClaimNames::from_lookup(|k| (k == var).then(|| v.to_string())).expect_err(v);
         assert!(e.contains(var), "{v}: {e}");
     }
-    let e = call_engine::fork_token::Hs256Verifier::from_lookup(|k| match k {
+    let e = media_engine::fork_token::Hs256Verifier::from_lookup(|k| match k {
         "FORK_TOKEN_KEY" => Some("k".repeat(32)),
         "FORK_TOKEN_CLAIM_FORK" => Some("jti".into()),
         _ => None,

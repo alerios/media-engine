@@ -86,10 +86,10 @@ sipp_bg() { # sipp_bg NAME TIMEOUT SCENARIO PORT MEDIA_PORT LOCAL_IP TARGET [ext
 # 1. stack
 if [ "${NO_BUILD:-0}" = 1 ]; then BUILD_FLAG=--no-build
 else BUILD_FLAG=--build; timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" build sipp >/dev/null || { fail 0 "build sipp image"; exit 1; }; fi
-timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app call-engine >/dev/null || { fail 0 "compose up"; exit 1; }
-wait_for 60 "engine health" curl -sf http://127.0.0.1:9001/healthz -o /dev/null || { fail 0 "call-engine not healthy"; exit 1; }
+timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app media-engine >/dev/null || { fail 0 "compose up"; exit 1; }
+wait_for 60 "engine health" curl -sf http://127.0.0.1:9001/healthz -o /dev/null || { fail 0 "media-engine not healthy"; exit 1; }
 wait_for 60 "echo-app" curl -sf http://127.0.0.1:8091/healthz -o /dev/null || { fail 0 "echo-app not ready"; exit 1; }
-echo "call-engine and echo-app are healthy"
+echo "media-engine and echo-app are healthy"
 
 # 2. the sink, the router's leg C (with the handover), then leg B
 python3 -I tests/e2e/anchor_fork/ws_sink.py "$SINK_PORT" "$WORK/sink.json" >"$WORK/sink.log" 2>&1 &
@@ -164,7 +164,7 @@ else fail 6 "delete=$del rc B/C/F=$rc_B/$rc_C/$rc_F sink_close=$ccode calls=$emp
 
 # assertion 3 (second half): the token never reached the engine logs. Full log after teardown of the
 # call, with a positive control so an empty or failed `logs` cannot pass.
-"${COMPOSE[@]}" logs --no-color call-engine >"$WORK/engine.log" 2>&1
+"${COMPOSE[@]}" logs --no-color media-engine >"$WORK/engine.log" 2>&1
 ctl="$(grep -c 'media anchoring enabled' "$WORK/engine.log")"
 logs_tok="$(grep -c 'token=t' "$WORK/engine.log")"
 if [ "$A3" = 1 ] && [ "$ctl" -ge 1 ] && [ "$logs_tok" = 0 ]; then

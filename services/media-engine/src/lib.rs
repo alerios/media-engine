@@ -1,4 +1,4 @@
-//! call-engine: one process owns SIP + RTP per call (rvoip) and talks to the call app (jambonz-compatible protocol).
+//! media-engine: one process owns SIP + RTP per call (rvoip) and talks to the call app (jambonz-compatible protocol).
 
 pub mod anchor;
 pub mod anchor_headers;

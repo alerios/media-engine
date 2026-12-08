@@ -14,7 +14,7 @@
 #           --profile local|aws        collect.py limits (default local = today's values; aws = decision p95 1.5 s, first
 #                                      prompt p95 1 s, app box CPU p95 <= 80% of APP_CORES)
 # Environment (defaults are the local single-host values):
-#   SIPP_TARGET=127.0.0.1:${E2E_SIP_PORT:-5060}   where SIPp sends INVITEs (call-engine host:port)
+#   SIPP_TARGET=127.0.0.1:${E2E_SIP_PORT:-5060}   where SIPp sends INVITEs (media-engine host:port)
 #   SIPP_LOCAL_IP=127.0.0.1                       -i / -mi of SIPp (the load generator's private IP on the rig)
 #   SIPP_SSH=                                     user@loadgen: run sipp natively there over ssh instead of the
 #                                                 local compose container (repo checkout at SIPP_REMOTE_DIR, needs
@@ -32,7 +32,7 @@
 #                                                 with STEP_DIR and STEP_N exported (for the mixed run: run outbound_driver.py
 #                                                 there with --out "$STEP_DIR/outbound.jsonl" and --duration for the step)
 #   COLLECT_ARGS=                                 extra collect.py options (--engine-cores, --app-cores, --first-prompt-p95-ms ...)
-#   ENGINE_METRICS_HOST=127.0.0.1                 call-engine health/metrics (port 9001) is scraped on it
+#   ENGINE_METRICS_HOST=127.0.0.1                 media-engine health/metrics (port 9001) is scraped on it
 #   VOICEAPP_WORKERS=1                            voice-app worker processes. 1 = a single uvicorn on :8100 (the "before"
 #                                                 mode, works with a voice-jev checkout that has no launcher). W > 1 starts
 #                                                 `uv run python -m voice_app.serve` (WORKERS=W PORT=8100 MEDIA_PORT_BASE=8200)
@@ -47,9 +47,9 @@
 #   LOAD_RESULTS_DIR                              default tests/load/results/<timestamp> (gitignored)
 #   VOICE_JEV_DIR=../voice-jev   TTS_PROVIDER=mock   DECISION_PROFILE (defaults to <provider>)   DECIDE_MAX_INFLIGHT
 #   STEP_PIDSTAT_SECS=1                           pidstat interval
-#   ENGINE_CORES=$(nproc)                         cores of the call-engine box, written to meta.json (the CPU limit is 70% of
+#   ENGINE_CORES=$(nproc)                         cores of the media-engine box, written to meta.json (the CPU limit is 70% of
 #                                                 this many cores); set it when the engine runs on another box (--no-stack)
-#   NO_BUILD=1                                    stack mode: no image build (up --no-build for call-engine; the sipp image
+#   NO_BUILD=1                                    stack mode: no image build (up --no-build for media-engine; the sipp image
 #                                                 must already exist, or the sipp run builds it on first use)
 # Safety: only starts and kills its own processes; compose project media-engine-e2e only; never touches other containers.
 set -uo pipefail
@@ -99,7 +99,7 @@ mkdir -p "$RESULTS"
 WORK="${E2E_WORK_DIR:-$(mktemp -d)}"; mkdir -p "$WORK"
 CALLS_DIR="${CALLS_DIR:-$WORK/calls}"; mkdir -p "$CALLS_DIR"
 COMPOSE=(docker compose -p media-engine-e2e -f deploy/compose/docker-compose.yml --profile e2e)
-ENGINE_SVCS="call-engine:9001"
+ENGINE_SVCS="media-engine:9001"
 STATUS=0; PIDS=(); BG=()
 
 if [ "$STACK" = 1 ]; then
@@ -169,10 +169,10 @@ if [ "$STACK" = 1 ]; then
     waitfor http://127.0.0.1:8100/healthz voice-app 90
   fi
   if [ "${NO_BUILD:-0}" = 1 ]; then
-    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --no-build call-engine || { STATUS=1; exit 1; }
+    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --no-build media-engine || { STATUS=1; exit 1; }
   else
     timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" build sipp || { STATUS=1; exit 1; }
-    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --build call-engine || { STATUS=1; exit 1; }
+    timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d --build media-engine || { STATUS=1; exit 1; }
   fi
 fi
 for s in $ENGINE_SVCS; do waitfor "http://${ENGINE_METRICS_HOST}:${s#*:}/healthz" "engine ${s%%:*}" 60; done
@@ -197,7 +197,7 @@ if [ "$STACK" = 1 ] && ! command -v ss >/dev/null && ! command -v lsof >/dev/nul
 fi
 container_pid() { local id; id="$("${COMPOSE[@]}" ps -q "$1" 2>/dev/null | head -1)"; [ -n "$id" ] && docker inspect -f '{{.State.Pid}}' "$id" 2>/dev/null; }
 PROCS="$RESULTS/procs.tsv"; : >"$PROCS"
-for svc in call-engine; do
+for svc in media-engine; do
   pid="$(container_pid "$svc")"; [ -n "$pid" ] && [ "$pid" != 0 ] && printf '%s\t%s\n' "$svc" "$pid" >>"$PROCS"
 done
 # voice-app: one line per worker. The pid is the process LISTENING on the worker's metrics port. Matching by command line

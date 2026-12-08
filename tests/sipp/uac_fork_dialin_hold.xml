@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
 <!DOCTYPE scenario SYSTEM "sipp.dtd">
-<!-- SIPp plays a fork target (recorder) tagging in to an anchored call (call-engine as the fork front door):
+<!-- SIPp plays a fork target (recorder) tagging in to an anchored call (media-engine as the fork front door):
      INVITE with X-Fork-Auth (the router-issued token) and two recvonly m-lines labelled
      caller / handler. The m-lines name the RTP ports `-set p1` / `-set p2` (nothing listens there in
      the e2e; the engine's RTP is not counted by this scenario). Expects 200 with two sendonly streams, ACK, then the

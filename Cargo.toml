@@ -6,7 +6,7 @@ members = [
   "crates/engine-calls",
   "crates/engine-common",
   "crates/engine-vad",
-  "services/call-engine",
+  "services/media-engine",
   "tools/echo-app",
 ]
 

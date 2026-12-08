@@ -1,4 +1,4 @@
-# Engine on the host network (Linux): call-engine reaches the voice app on 127.0.0.1.
+# Engine on the host network (Linux): media-engine reaches the voice app on 127.0.0.1.
 # Settings come from ../../.env (gitignored, optional) and from the shell, which wins.
 # echo-app is only started with `--profile echo`; the SIPp container with `--profile e2e`.
 x-engine: &engine
@@ -16,12 +16,12 @@ x-health: &health
   retries: 30
 
 services:
-  call-engine:
+  media-engine:
     <<: *engine
     build:
       context: ../..
       dockerfile: deploy/compose/Dockerfile
-    command: ["call-engine"]
+    command: ["media-engine"]
     # SIGTERM starts ONE 10 s drain (new INVITEs get 503; hosted calls, anchored calls and fork
     # legs get BYE concurrently and their BYEs are awaited within the 10 s); 5 s left for exit.
     stop_grace_period: 15s

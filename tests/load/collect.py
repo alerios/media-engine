@@ -2,7 +2,7 @@
 """Turn load-ladder step directories (written by load_ladder.sh) into one row per step, judge each step
 against the plan's pass criteria and emit a markdown table and JSON. Standard library only.
 
-    python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-profile call-engine|four-service] [--engine-cores N] [--app-cores N]
+    python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-profile media-engine|four-service] [--engine-cores N] [--app-cores N]
                                      [--decide-p95-ms X] [--first-prompt-p95-ms X] [--no-write] <results_dir>
 
 Exit code 0 when every step passes, 1 when any step fails (or has missing data), 2 on usage errors.
@@ -31,7 +31,7 @@ from pathlib import Path
 # ---- pass criteria: the single place to change them -------------------------------------------------
 MIN_EXPECTED_PCT = 99.0        # per scenario: at least this % of its started calls end with the scenario's expected reason
 MIN_BOOKED_PCT = MIN_EXPECTED_PCT   # legacy name
-MAX_SIP_REJECTS = 0            # sip_rejects_total delta must not exceed this (call-engine has no RTP-timeout counter)
+MAX_SIP_REJECTS = 0            # sip_rejects_total delta must not exceed this (media-engine has no RTP-timeout counter)
 MAX_PLAYOUT_DROPPED = 0        # playout_dropped_frames_total delta must not exceed this
 DECIDE_P95_LIMIT_MS = {1: 800.0, 2: 1500.0}   # speech end -> decision p95 per pass (Pass 1 mock, Pass 2 real)
 APP_CPU_BOX_FRACTION = 0.80    # voice-app + Decision Engine box: p95 of their summed %CPU must stay at or below this fraction of the box
@@ -42,11 +42,11 @@ PROFILES = {
     "local": {"decide_p95_ms": None, "first_prompt_p95_ms": None, "app_cpu": False, "inclusive": False},
     "aws": {"decide_p95_ms": 1500.0, "first_prompt_p95_ms": 1000.0, "app_cpu": True, "inclusive": True},
 }
-ENGINE_CPU_BOX_FRACTION = 0.70  # call-engine (media + SIP in one process): p95 of the 1 s pidstat %CPU samples must stay below
+ENGINE_CPU_BOX_FRACTION = 0.70  # media-engine (media + SIP in one process): p95 of the 1 s pidstat %CPU samples must stay below
                                # this fraction of the box (100 = one core; limit = fraction x 100 x cores, cores from meta.json)
 MIN_RTP_IN_PER_CALL = 100.0    # rtp_packets_in_total delta / started calls: >= 100 frames (2 s of caller audio at 20 ms) per call;
                                # catches answered calls whose RTP stopped (the clip is ~11 s, about 330-560 frames/call is normal)
-# Engine VAD health: these call-engine counter deltas must be 0 (a metric the engine never registered, e.g. VAD off, is 0).
+# Engine VAD health: these media-engine counter deltas must be 0 (a metric the engine never registered, e.g. VAD off, is 0).
 VAD_ZERO_COUNTERS = (("vad_chunks_skipped", "vad_chunks_skipped_total"),   # backlog passed 1 s: chunks answered 0
                      ("vad_queue_overflow", "vad_queue_overflow_total"),   # app stopped reading VAD events
                      ("vad_errors", "vad_errors_total"))                   # model run failures
@@ -57,11 +57,14 @@ EXPECTED_REASONS = {"inbound": "booked", "person": "booked", "voicemail": "voice
                     "voicemail-after-ringtone": "voicemail_left", "screener": "screened"}
 # -----------------------------------------------------------------------------------------------------
 
-SERVICES = ("call-engine",)
-PROCESSES = ("call-engine", "voice-app", "decision-engine")
+SERVICES = ("media-engine",)
+PROCESSES = ("media-engine", "voice-app", "decision-engine")
+# The service was called `call-engine` before the rename. Evidence recorded before it (procs.tsv process names,
+# metrics/call-engine.*.prom files, meta.json "engine_profile": "call-engine") must still parse, so the old name is an alias.
+LEGACY_NAMES = {"call-engine": "media-engine"}
 
 # Engine process profiles: which processes make up "the engine box" and which service exposes which judged counter.
-#   call-engine   the current design, one process (SIP + RTP + bridge + VAD), everything on :9001.
+#   media-engine   the current design, one process (SIP + RTP + bridge + VAD), everything on :9001.
 #   four-service  the old design (media-scheduler, media-node, call-api, sip-endpoint, one container each, health ports 9001-9004
 #                 in that order; commit 8d914b4 of the local history). Its counters live in two services: sip_rejects_total on
 #                 sip-endpoint, rtp_packets_in_total and playout_dropped_frames_total on media-node; it has no engine VAD, so the
@@ -69,16 +72,16 @@ PROCESSES = ("call-engine", "voice-app", "decision-engine")
 #                 and new steps are judged by the same rule ("% of the box"). Select with --engine-profile or meta.json
 #                 "engine_profile".
 ENGINE_PROFILES = {
-    "call-engine": {"processes": ("call-engine",),
-                    "metric_svc": {"sip_rejects": "call-engine", "rtp_in": "call-engine", "playout_dropped": "call-engine", "vad": "call-engine"}},
+    "media-engine": {"processes": ("media-engine",),
+                    "metric_svc": {"sip_rejects": "media-engine", "rtp_in": "media-engine", "playout_dropped": "media-engine", "vad": "media-engine"}},
     "four-service": {"processes": ("media-scheduler", "media-node", "call-api", "sip-endpoint"),
                      "metric_svc": {"sip_rejects": "sip-endpoint", "rtp_in": "media-node", "playout_dropped": "media-node", "vad": "media-node"}},
 }
-DEFAULT_ENGINE_PROFILE = "call-engine"
+DEFAULT_ENGINE_PROFILE = "media-engine"
 
 
 def engine_profile_name(name):
-    name = name or DEFAULT_ENGINE_PROFILE
+    name = LEGACY_NAMES.get(name, name) if name else DEFAULT_ENGINE_PROFILE
     if name not in ENGINE_PROFILES:
         raise ValueError(f"unknown engine profile {name!r} (use {', '.join(sorted(ENGINE_PROFILES))})")
     return name
@@ -145,6 +148,9 @@ def load_service_samples(metrics_dir, svc, phase):
     process) or `<svc>.<k>.<phase>.prom` (worker k), ordered by k. [] when there is none (a failed scrape leaves no file)."""
     d = Path(metrics_dir)
     found = []
+    legacy = next((old for old, new in LEGACY_NAMES.items() if new == svc), None)
+    if legacy and not (d / f"{svc}.{phase}.prom").is_file() and (d / f"{legacy}.{phase}.prom").is_file():
+        svc = legacy      # evidence recorded before the rename (call-engine)
     single = d / f"{svc}.{phase}.prom"
     if single.is_file():
         found.append((-1, single))
@@ -322,7 +328,7 @@ def resolve_limits(pass_no=1, profile="local", decide_p95_ms=None, first_prompt_
 
 
 def engine_cpu_limit(cores):
-    """call-engine p95 CPU limit in pidstat %CPU (100 = one core): ENGINE_CPU_BOX_FRACTION of the whole box."""
+    """media-engine p95 CPU limit in pidstat %CPU (100 = one core): ENGINE_CPU_BOX_FRACTION of the whole box."""
     return ENGINE_CPU_BOX_FRACTION * 100.0 * cores
 
 
@@ -394,10 +400,10 @@ def judge(row, pass_no=1, limits=None):
         elif _over(fp95, fp_limit, inc):
             fails.append(f"first prompt p95 {fp95:.0f} ms {'>' if inc else '>='} {fp_limit:g} ms")
     cpus = row.get("cpu") or {}
-    cpu = (cpus.get("engine-box") or cpus.get("call-engine") or {}).get("p95")
+    cpu = (cpus.get("engine-box") or cpus.get("media-engine") or {}).get("p95")
     if cpu is None and "engine-box" in cpus:
-        cpu = (cpus.get("call-engine") or {}).get("p95")
-    label = "call-engine" if row.get("engine_profile", DEFAULT_ENGINE_PROFILE) == "call-engine" else "engine (" + "+".join(ENGINE_PROFILES["four-service"]["processes"]) + ")"
+        cpu = (cpus.get("media-engine") or {}).get("p95")
+    label = "media-engine" if row.get("engine_profile", DEFAULT_ENGINE_PROFILE) == "media-engine" else "engine (" + "+".join(ENGINE_PROFILES["four-service"]["processes"]) + ")"
     cores = row.get("cores") or os.cpu_count()
     cpu_limit = engine_cpu_limit(cores)
     if cpu is None:
@@ -510,7 +516,7 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
     for svc in (*eng_procs, "voice-app"):
         # Per-worker lists, hosts in name order. An empty or sample-less AFTER scrape is a failed scrape (None), never a good
         # one with all counters at zero. An empty BEFORE scrape (the file exists, so the HTTP request succeeded) is a fresh
-        # process that has registered no counters yet (call-engine registers them lazily): a zero baseline, {}.
+        # process that has registered no counters yet (media-engine registers them lazily): a zero baseline, {}.
         # A worker whose scrape file is missing on either side is no data for the whole service.
         b = [x for h in hosts for x in load_service_samples(h / "metrics", svc, "before")]
         a = [x for h in hosts for x in load_service_samples(h / "metrics", svc, "after")]
@@ -543,7 +549,7 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         for line in (_read(h / "procs.tsv") or "").splitlines():
             parts = line.split()
             if len(parts) == 2:
-                pid_names[parts[1]] = parts[0]
+                pid_names[parts[1]] = LEGACY_NAMES.get(parts[0], parts[0])
         hp = parse_pidstat(_read(h / "pidstat.txt"), pid_names)
         for name, smp in hp.items():       # the same name on several hosts: keep the busiest one
             if name not in ps or (percentile(smp["cpu"], 95) or 0) > (percentile(ps[name]["cpu"], 95) or 0):
@@ -658,7 +664,7 @@ def render_markdown(rows, pass_no=1, limits=None):
                f"playout_dropped_frames_total delta <= {MAX_PLAYOUT_DROPPED}, rtp_packets_in per started call >= {MIN_RTP_IN_PER_CALL:g}, "
                f"{', '.join(m for _, m in VAD_ZERO_COUNTERS)} deltas = 0 (absent = 0), "
                f"speech end->decision p95 {cmp_} "
-               f"{lim['decide_p95_ms']:g} ms{fp}, call-engine CPU p95 < {ENGINE_CPU_BOX_FRACTION:.0%} of the box ({cores} cores = {engine_cpu_limit(cores):.0f}%; 100 = one core; the process also does SIP){app}. "
+               f"{lim['decide_p95_ms']:g} ms{fp}, media-engine CPU p95 < {ENGINE_CPU_BOX_FRACTION:.0%} of the box ({cores} cores = {engine_cpu_limit(cores):.0f}%; 100 = one core; the process also does SIP){app}. "
                "calls / voice-app core = N / (mean summed voice-app CPU% over the held phase / 100); voice-app CPU% is the sum over its workers.")
     scen = [f"- step {r['concurrency']}: " + ", ".join(
         f"{n} {v['expected']}/{v['started']} {v['expected_reason']} (first prompt p95 {_f(v['first_prompt_p95_ms'])} ms, decision p95 {_f(v['decide_p95_ms'])} ms)"
@@ -683,10 +689,10 @@ def main(argv=None):
                     help="local: today's single-host limits; aws: decision p95 1.5 s, first prompt p95 1 s, app box CPU rule")
     ap.add_argument("--decide-p95-ms", type=float, help="override the speech end -> decision p95 limit")
     ap.add_argument("--first-prompt-p95-ms", type=float, help="override (or enable) the first prompt p95 limit")
-    ap.add_argument("--engine-cores", type=int, help="cores of the call-engine box (default: meta.json cores)")
+    ap.add_argument("--engine-cores", type=int, help="cores of the media-engine box (default: meta.json cores)")
     ap.add_argument("--app-cores", type=int, help="cores of the voice-app box (default: meta.json app_cores)")
-    ap.add_argument("--engine-profile", choices=sorted(ENGINE_PROFILES),
-                    help="engine process set: call-engine (default, or meta.json engine_profile) or four-service (the old design)")
+    ap.add_argument("--engine-profile", choices=sorted((*ENGINE_PROFILES, *LEGACY_NAMES)),
+                    help="engine process set: media-engine (default, or meta.json engine_profile) or four-service (the old design)")
     ap.add_argument("--no-write", action="store_true", help="print only; do not write summary.{md,json}")
     args = ap.parse_args(argv)
     dirs = step_dirs(args.results_dir)

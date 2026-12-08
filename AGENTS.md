@@ -1,6 +1,6 @@
 # media-engine
 
-Linux-only AI-native media engine: ONE Rust service (`call-engine`) that answers SIP calls and streams
+Linux-only AI-native media engine: ONE Rust service (`media-engine`) that answers SIP calls and streams
 audio to a jambonz-style application (voice-jev `voice-app`). SIP signalling and RTP both run in-process on
 the rvoip core (`rvoip-sip` 0.5.1); see `docs/decisions/0002-rvoip-call-engine.md`.
 
@@ -13,7 +13,7 @@ the rvoip core (`rvoip-sip` 0.5.1); see `docs/decisions/0002-rvoip-call-engine.m
 ```
 Cargo.toml, rust-toolchain.toml, deny.toml, .env.example
 crates/engine-{calls,stream,vad,media,common}
-services/call-engine                    the engine: rvoip SIP+RTP, call control, bridge to the listen stream,
+services/media-engine                   the engine: rvoip SIP+RTP, call control, bridge to the listen stream,
                                         anchor (B/C relay), media forks (SIP dial-in and WebSocket), fork_token, calls_api
 tools/echo-app                          CI-only jambonz app + /echo media socket
 tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
@@ -49,7 +49,7 @@ cargo deny check
 
 ## Global constraints
 
-- Linux only. Edition 2024. One service (`call-engine`) + `echo-app`; crates named `engine-*`.
+- Linux only. Edition 2024. One service (`media-engine`) + `echo-app`; crates named `engine-*`.
 - Every dependency pinned exactly (`=x.y.z`) in `[workspace.dependencies]`; members use `workspace = true`.
 - Core: rvoip-sip with `default-features = false` and `perf-system-allocator` (drops rvoip's forced mimalloc global allocator).
 - TLS/FIPS: FIPS is DEFERRED until rvoip supports aws-lc-rs upstream. `deny.toml` allows `ring` (pulled in by rvoip via
@@ -161,8 +161,8 @@ SIPp-based tests are `#[ignore]`d. They run SIPp as the docker image `media-engi
 
 ```
 docker compose -f deploy/compose/docker-compose.yml --profile e2e build sipp   # builds media-engine-sipp:dev
-SIPP=1 cargo test -p call-engine --test sipp -- --ignored
-SIPP=1 cargo test -p call-engine --test audio_tap -- --ignored --nocapture
+SIPP=1 cargo test -p media-engine --test sipp -- --ignored
+SIPP=1 cargo test -p media-engine --test audio_tap -- --ignored --nocapture
 ```
 
 `tests/load/` holds the load-test tooling (`load_ladder.sh`, `sipp_ssh.sh`, `collect.py`, `outbound_uas.sh`,

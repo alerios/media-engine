@@ -5,11 +5,11 @@
 mod hosted;
 mod support;
 
-use call_engine::anchor_headers::{HeaderNames, TrustedSources};
-use call_engine::calls_api::{self, CallsApi};
-use call_engine::directory::{AnchoredDirectory, CallDirectory};
-use call_engine::forks::ForkTable;
-use call_engine::outbound::{OutboundDialer, OutboundRequest, PlaceError};
+use media_engine::anchor_headers::{HeaderNames, TrustedSources};
+use media_engine::calls_api::{self, CallsApi};
+use media_engine::directory::{AnchoredDirectory, CallDirectory};
+use media_engine::forks::ForkTable;
+use media_engine::outbound::{OutboundDialer, OutboundRequest, PlaceError};
 use hosted::Hosted;
 use serde_json::Value;
 use std::sync::Arc;
@@ -213,7 +213,7 @@ fn short_token_is_flagged_but_accepted() {
     assert!(!calls_api::token_is_short("0123456789abcdef"));
     assert!(!calls_api::token_is_short(""));
     let api = CallsApi::new(
-        Arc::new(call_engine::directory::AnchoredDirectory::new(
+        Arc::new(media_engine::directory::AnchoredDirectory::new(
             Default::default(),
         )),
         ForkTable::default(),
@@ -554,7 +554,7 @@ async fn unknown_path_wrong_method_bad_segment_are_json() {
 async fn ending_anchored_call_is_not_listed() {
     // B gated: the call is registered (setup) and the relay is not running yet, so a DELETE
     // leaves it registered but ending until B is answered.
-    let mut rig = Rig::build(true, 64, call_engine::forks::RateLimiter::default()).await;
+    let mut rig = Rig::build(true, 64, media_engine::forks::RateLimiter::default()).await;
     let addr = start(&rig).await;
     assert_eq!(
         get_json(addr, "/v1/calls").await.as_array().unwrap().len(),
@@ -687,7 +687,7 @@ impl OutboundDialer for FakeDialer {
 
 async fn serve_outbound(dialer: Option<Arc<FakeDialer>>) -> std::net::SocketAddr {
     let dir: Arc<dyn CallDirectory> = Arc::new(AnchoredDirectory::new(
-        call_engine::anchor::Registry::default(),
+        media_engine::anchor::Registry::default(),
     ));
     let mut api = CallsApi::new(dir, ForkTable::default(), API_TOKEN).expect("token set");
     if let Some(d) = dialer {

@@ -1,14 +1,14 @@
-//! call-engine: answers SIP calls (rvoip), runs the call-app protocol (jambonz-compatible) and bridges the
+//! media-engine: answers SIP calls (rvoip), runs the call-app protocol (jambonz-compatible) and bridges the
 //! call's audio to the application's listen stream. One process; no gRPC between components.
 
-use call_engine::anchor::{Anchor, AnchorConfig};
-use call_engine::anchor_headers::{self as ah, HeaderNames, StripPrefixes, TrustedSources};
-use call_engine::calls_api::{self, CallsApi};
-use call_engine::engine::{Engine, MediaWatch, Served};
-use call_engine::fork_token::{ForkVerifier, Hs256Verifier};
-use call_engine::forks::{ForkDoor, ForkTable};
-use call_engine::voip::{Voip, VoipConfig};
-use call_engine::ws_fork::UrlAllowlist;
+use media_engine::anchor::{Anchor, AnchorConfig};
+use media_engine::anchor_headers::{self as ah, HeaderNames, StripPrefixes, TrustedSources};
+use media_engine::calls_api::{self, CallsApi};
+use media_engine::engine::{Engine, MediaWatch, Served};
+use media_engine::fork_token::{ForkVerifier, Hs256Verifier};
+use media_engine::forks::{ForkDoor, ForkTable};
+use media_engine::voip::{Voip, VoipConfig};
+use media_engine::ws_fork::UrlAllowlist;
 use engine_calls::service::Config;
 use engine_common::{config::env_or, health, health::Metrics, telemetry};
 use std::net::SocketAddr;
@@ -27,27 +27,27 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    telemetry::init("call-engine");
+    telemetry::init("media-engine");
     let health_addr: SocketAddr = env_or("CALL_ENGINE_HEALTH", "0.0.0.0:9001".parse().unwrap());
     let metrics = Arc::new(Metrics::default());
     // The OpenAPI document and its UI ride on the health port: reachable even with the Calls API off.
     let _health = health::serve_with(health_addr, metrics.clone(), calls_api::docs_router());
-    tracing::info!(%health_addr, "call-engine health listening");
+    tracing::info!(%health_addr, "media-engine health listening");
 
     let cfg = Config::from_env().map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
     tracing::info!(
         app_ack_timeout_ms = cfg.app_ack_timeout.as_millis() as u64,
         max_setups = cfg.max_setups,
-        "call-engine starting"
+        "media-engine starting"
     );
-    let outbound = call_engine::outbound::OutboundConfig::from_env()
+    let outbound = media_engine::outbound::OutboundConfig::from_env()
         .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
     tracing::info!(
         "outbound: {}",
         match outbound.as_ref().map(|o| &o.mode) {
             None => "off",
-            Some(call_engine::outbound::OutboundMode::Proxy(_)) => "proxy",
-            Some(call_engine::outbound::OutboundMode::Direct) => "direct",
+            Some(media_engine::outbound::OutboundMode::Proxy(_)) => "proxy",
+            Some(media_engine::outbound::OutboundMode::Direct) => "direct",
         }
     );
     let vcfg = VoipConfig::from_env()?;
@@ -59,11 +59,11 @@ async fn main() -> anyhow::Result<()> {
         rtp_timeout_secs = vcfg.rtp_timeout_secs,
         "SIP/RTP"
     );
-    let vad_cfg = call_engine::vad::VadConfig::from_env()
+    let vad_cfg = media_engine::vad::VadConfig::from_env()
         .map_err(|e| anyhow::anyhow!("invalid configuration: {e}"))?;
     // Loading the models takes about 2 s (built in parallel): keep it off the async workers.
     // /healthz is already served meanwhile, before SIP binds.
-    let vad_pool = tokio::task::spawn_blocking(move || call_engine::vad::start_pool(&vad_cfg))
+    let vad_pool = tokio::task::spawn_blocking(move || media_engine::vad::start_pool(&vad_cfg))
         .await
         .map_err(|e| anyhow::anyhow!("VAD startup task failed: {e}"))?;
     let media_watch = MediaWatch::from_secs(vcfg.rtp_timeout_secs);
@@ -101,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
                  refused with 403; set ANCHOR_TRUSTED_SOURCES to the router's address(es)/CIDR(s)"
             );
         }
-        tracing::info!(next_hop = %call_engine::anchor::sip_uri_for_log(&uri), trusted_sources = trust.0.len(), "media anchoring enabled");
+        tracing::info!(next_hop = %media_engine::anchor::sip_uri_for_log(&uri), trusted_sources = trust.0.len(), "media anchoring enabled");
         let anchor = Anchor::new(acfg, voip.clone(), metrics.clone());
         // Fork dial-in: tokens are verified with FORK_TOKEN_KEY (never logged), id claims named by
         // FORK_TOKEN_CLAIM_ANCHOR / FORK_TOKEN_CLAIM_FORK.
@@ -155,7 +155,7 @@ async fn main() -> anyhow::Result<()> {
     let served = engine
         .serve(voip, shutdown_signal(), Duration::from_secs(10))
         .await;
-    tracing::info!(?served, "call-engine stopped");
+    tracing::info!(?served, "media-engine stopped");
     if served == Served::SipStopped {
         anyhow::bail!("the SIP stack stopped unexpectedly");
     }

@@ -69,7 +69,7 @@ videos, stereo audio, decision probabilities, SIP ladders and timings. The page 
 ```mermaid
 flowchart LR
   caller(("Caller")) -->|PSTN / SIP trunk| sbc["SBC or SIP router<br/>OpenSIPS · Kamailio"]
-  sbc <-->|"SIP · RTP 8 kHz"| eng["call-engine<br/>rvoip SIP + RTP<br/>8 ⇄ 16 kHz bridge"]
+  sbc <-->|"SIP · RTP 8 kHz"| eng["media-engine<br/>rvoip SIP + RTP<br/>8 ⇄ 16 kHz bridge"]
   eng <-->|"call-app protocol<br/>WebSocket"| app["Your call app<br/>(for example voice-jev)"]
   eng <-->|"media stream<br/>L16 16 kHz"| app
   eng -.->|"read-only fork"| fork["Recorder or analytics"]
@@ -90,7 +90,7 @@ Run the engine against your own call app:
 
 ```bash
 cp .env.example .env                   # set SIP_ADVERTISE_IP and APP_ROUTES
-docker compose -f deploy/compose/docker-compose.yml up --build call-engine
+docker compose -f deploy/compose/docker-compose.yml up --build media-engine
 ```
 
 `APP_ROUTES` maps the dialled number (or `*`) to your app's WebSocket URL. For an AI voice agent, run
@@ -118,7 +118,7 @@ and SRTP. A laptop load test passed 25 concurrent calls; capacity on server hard
 ## Repository layout
 
 ```
-services/call-engine     the engine: SIP + RTP on rvoip, call control, bridge, anchoring, forks, REST API
+services/media-engine    the engine: SIP + RTP on rvoip, call control, bridge, anchoring, forks, REST API
 crates/engine-calls      call-app protocol client, routes, call actions
 crates/engine-stream     media stream client and playout buffer
 crates/engine-media      8 ⇄ 16 kHz resampler

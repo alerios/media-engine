@@ -5,13 +5,13 @@ Status: **scripted stand-in only**. Steps 2 (softphone) and 3 (PSTN) need a huma
 
 ## Architecture
 
-One service, `call-engine`, answers SIP and owns the RTP sockets (rvoip core, ADR 0002). Heavy SIP (routing,
+One service, `media-engine`, answers SIP and owns the RTP sockets (rvoip core, ADR 0002). Heavy SIP (routing,
 security, NAT, scaling) belongs to an SBC / OpenSIPS / Kamailio dispatcher in front; add engine instances
 behind it to scale.
 
 ```mermaid
 flowchart LR
-  P[Softphone / PSTN trunk / SBC / OpenSIPS] -- "SIP UDP+TCP 5060" --> CE[call-engine]
+  P[Softphone / PSTN trunk / SBC / OpenSIPS] -- "SIP UDP+TCP 5060" --> CE[media-engine]
   P -- "RTP UDP 20000-20999" --> CE
   CE -- "ws app socket /app" --> VA[voice-app :8100]
   CE -- "ws media socket /media/token L16 20 ms" --> VA
@@ -23,7 +23,7 @@ flowchart LR
 ```mermaid
 sequenceDiagram
   participant P as Phone / trunk
-  participant CE as call-engine
+  participant CE as media-engine
   participant VA as voice-app
   participant DE as Decision Engine
   P->>CE: INVITE (SDP offer PCMU/PCMA + telephone-event)
@@ -64,7 +64,7 @@ cd voice-jev/voice-app && DIALOGUE=u2_inbound PUBLIC_WS_BASE=ws://<host-ip>:8100
   uv run uvicorn --factory voice_app.app:create_app --host 0.0.0.0 --port 8100
 ```
 
-- `PUBLIC_WS_BASE` must be reachable FROM call-engine (it is the media socket URL given in the `listen` action).
+- `PUBLIC_WS_BASE` must be reachable FROM media-engine (it is the media socket URL given in the `listen` action).
 - **TTS quota:** the Gemini TTS free tier is 10 requests/day (HTTP 429 after that). A real-TTS call needs a paid or
   quota-raised `GEMINI_API_KEY`; otherwise run with `TTS_PROVIDER=mock` (silent prompts, signalling and decisions still work).
 - `TTS_WARM=1` pre-synthesises every static prompt at start-up; wait for `voiceapp_tts_warm_done 1` on
@@ -94,11 +94,11 @@ Set in `.env` (or the shell; the shell wins):
 | `SESSION_EXPIRES`/`MIN_SE` | `1200`/`90` | RFC 4028 session timer, seconds |
 
 ```bash
-docker compose -f deploy/compose/docker-compose.yml up -d --build call-engine
+docker compose -f deploy/compose/docker-compose.yml up -d --build media-engine
 curl -s localhost:9001/healthz
 ```
 
-Compose passes the variables above to `call-engine` plus everything in `.env` via `env_file`. It uses host networking.
+Compose passes the variables above to `media-engine` plus everything in `.env` via `env_file`. It uses host networking.
 `stop_grace_period` is 15 s: on SIGTERM the engine drains for up to 10 s in total (new INVITEs get 503 so the SBC fails
 them over, setups still waiting on the app get 503, active calls get BYE). Hosted calls, anchored calls and fork legs
 drain at the same time inside those 10 s: an anchor B still waiting for C gets 503 (C is cancelled), live anchored calls
@@ -154,16 +154,16 @@ Alternative: any SIP softphone (Linphone, Zoiper, MicroSIP) with NO registration
 
 Acceptance (all unchecked) and how to verify from logs:
 
-- [ ] the greeting plays - NOT RUN (needs a human). voice-app call log `first_prompt_ms` set; `rtp_packets_out_total` rising on `:9001/metrics`; call-engine log shows the listen stream connected.
+- [ ] the greeting plays - NOT RUN (needs a human). voice-app call log `first_prompt_ms` set; `rtp_packets_out_total` rising on `:9001/metrics`; media-engine log shows the listen stream connected.
 - [ ] saying "I'd like to book an appointment" moves to the morning/afternoon question - NOT RUN (needs a human). Call-log decision event with the intent answer, then the next node's prompt.
 - [ ] the dialogue offers three slots and books the one you pick - NOT RUN (needs a human). Call log shows the slot choice; final reason `call_completed`.
 - [ ] speaking over a prompt stops it within one 20 ms frame - NOT RUN (needs a human). Verify that `stream_kill_audio_total` on `:9001/metrics` increases by one each time you barge in, and by listening.
 - [ ] a mapped DTMF digit picks a slot - NOT RUN (needs a human). u2_inbound maps `1/2/3` to slot_1/slot_2/slot_3 (and `1/2/3` morning/afternoon/any, `0` talk_to_agent). Call-log decision `source: dtmf`.
 - [ ] "talk to a person" gives the transfer line, then the call ends - NOT RUN (needs a human). Call log reason `transfer`; then BYE.
-- [ ] after the goodbye the engine sends a BYE - NOT RUN (needs a human). call-engine log shows the call ended; phone shows hang-up.
-- [ ] hanging up from the phone closes voice-app's call log with `media_closed` - NOT RUN (needs a human). call-engine log shows the remote BYE, call-log `reason: media_closed`.
+- [ ] after the goodbye the engine sends a BYE - NOT RUN (needs a human). media-engine log shows the call ended; phone shows hang-up.
+- [ ] hanging up from the phone closes voice-app's call log with `media_closed` - NOT RUN (needs a human). media-engine log shows the remote BYE, call-log `reason: media_closed`.
 
-Counters on `:9001/metrics`: see the call-engine source for names; `rtp_timeouts_total` counts calls released by
+Counters on `:9001/metrics`: see the media-engine source for names; `rtp_timeouts_total` counts calls released by
 `RTP_TIMEOUT_SECS`. `rtp_packets_out_total` counts playout audio frames
 sent to rvoip; silence fill is counted separately in `rtp_silence_frames_out_total`.
 
@@ -237,7 +237,7 @@ B and relays the audio between B and C for the life of the call. The caller's si
 sequenceDiagram
   participant A as Caller (SBC)
   participant R as SIP router
-  participant E as call-engine
+  participant E as media-engine
   participant H as Handler (D)
   A->>R: INVITE (A)
   R->>E: INVITE B (X-Anchor-Id, X-Fork-Allow)
@@ -322,4 +322,4 @@ them all. A missing or wrong bearer gives 401.
 - **DTMF mapping:** the engine handles RFC 2833 telephone-event on PT 101 only (rvoip hard-codes it; the SBC must normalise other PTs to 101), not in-band tones. u2_inbound maps 1/2/3 per node and 0 to talk_to_agent; a digit not in the node's `dtmfMap` is ignored.
 - **Calls drop after ~30 s with `rtp_timeouts_total` rising:** the peer sends no RTP to the engine (security group, NAT, wrong `SIP_ADVERTISE_IP`). `RTP_TIMEOUT_SECS=0` disables the watchdog while debugging.
 - **Engine exits at start with "invalid configuration ... APP_ROUTES":** the JSON is invalid (single-quote it in `.env`).
-- **voice-app unreachable (404/503 on INVITE):** check `APP_ROUTES` routes (404 = no route for the dialled user), `voice-app --host 0.0.0.0`, and that `PUBLIC_WS_BASE` is reachable from call-engine.
+- **voice-app unreachable (404/503 on INVITE):** check `APP_ROUTES` routes (404 = no route for the dialled user), `voice-app --host 0.0.0.0`, and that `PUBLIC_WS_BASE` is reachable from media-engine.

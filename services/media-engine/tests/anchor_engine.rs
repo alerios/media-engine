@@ -1,9 +1,9 @@
 //! `Engine::handle`'s anchor branch with fake legs: trust, role classification and the drain.
 
-use call_engine::anchor::{Anchor, AnchorConfig, BLeg, COriginator, LegParts};
-use call_engine::anchor_headers::{self as ah, HeaderNames, TrustedSources as Trust};
-use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
-use call_engine::engine::{
+use media_engine::anchor::{Anchor, AnchorConfig, BLeg, COriginator, LegParts};
+use media_engine::anchor_headers::{self as ah, HeaderNames, TrustedSources as Trust};
+use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
+use media_engine::engine::{
     Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe, MediaWatch,
 };
 use engine_calls::service::{Config, Direction, EndReason, NewCall};

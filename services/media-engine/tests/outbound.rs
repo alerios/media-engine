@@ -3,11 +3,11 @@
 #[path = "support/hosted.rs"]
 mod hosted;
 
-use call_engine::anchor::{COriginator, LegParts};
-use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
-use call_engine::directory::CallInfo;
-use call_engine::engine::{Activity, Hangup, MediaProbe};
-use call_engine::outbound::{
+use media_engine::anchor::{COriginator, LegParts};
+use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
+use media_engine::directory::CallInfo;
+use media_engine::engine::{Activity, Hangup, MediaProbe};
+use media_engine::outbound::{
     AllowList, OutboundConfig, OutboundDialer, OutboundMode, OutboundRequest, PlaceError,
 };
 use engine_calls::service::EndReason;

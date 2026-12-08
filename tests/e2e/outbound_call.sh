@@ -74,7 +74,7 @@ fi
 # 1. stack up
 if [ "${NO_BUILD:-0}" = 1 ]; then BUILD_FLAG=--no-build; else BUILD_FLAG=--build; timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" build sipp || { fail "build sipp image"; exit 1; }; fi
 STARTED=1
-timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app call-engine || { fail "compose up"; exit 1; }
+timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app media-engine || { fail "compose up"; exit 1; }
 
 # 2. wait for health
 deadline=$((SECONDS + 60))
@@ -84,7 +84,7 @@ for url in http://127.0.0.1:9001/healthz http://127.0.0.1:8091/healthz; do
     sleep 1
   done
 done
-echo "call-engine health and echo-app are 200"
+echo "media-engine health and echo-app are 200"
 
 # 3. the callee: SIPp UAS answering after 1 s and playing the tone; the pcap path is substituted into a temp copy.
 sed 's#@PCAP@#/work/tests/sipp/pcap/tone_1khz_pcmu.pcap#' tests/sipp/uas_play.xml > "$WORK/uas_play.xml"

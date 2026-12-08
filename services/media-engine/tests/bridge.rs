@@ -1,6 +1,6 @@
 //! Bridge tests driven through fake `CallMediaIo` implementations (no rvoip, no SIPp).
 
-use call_engine::bridge::{
+use media_engine::bridge::{
     AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeEvent, BridgeHandle, CallMediaIo, spawn,
 };
 use engine_common::health::Metrics;

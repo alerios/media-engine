@@ -72,8 +72,8 @@ waitfor http://127.0.0.1:8100/healthz voice-app 90
 # NO_BUILD=1: use the existing media-engine:dev / media-engine-sipp:dev images (e.g. built with `docker build --network host`
 # where the buildkit default network has no DNS).
 if [ "${NO_BUILD:-0}" = 1 ]; then BUILD_FLAG=--no-build; else BUILD_FLAG=--build; timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" build sipp || { STATUS=1; exit 1; }; fi
-timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d $BUILD_FLAG call-engine || { STATUS=1; exit 1; }
-waitfor http://127.0.0.1:9001/healthz "call-engine :9001" 60
+timeout "${E2E_TIMEOUT_SECS:-1500}" "${COMPOSE[@]}" up -d $BUILD_FLAG media-engine || { STATUS=1; exit 1; }
+waitfor http://127.0.0.1:9001/healthz "media-engine :9001" 60
 
 for clip in $CLIPS; do
   echo "=== clip $clip ==="
