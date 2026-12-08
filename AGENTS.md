@@ -166,10 +166,10 @@ SIPP=1 cargo test -p call-engine --test audio_tap -- --ignored --nocapture
 ```
 
 `tests/load/` holds the load-test tooling (`load_ladder.sh`, `sipp_ssh.sh`, `collect.py`, `outbound_uas.sh`,
-`outbound_driver.py`; options in `tests/load/README.md`). Multi-box runs: `SIPP_HOSTS` splits N over several load
+`outbound_driver.py`, `remote_pidstat.sh`; options in `tests/load/README.md`). Multi-box runs: `SIPP_HOSTS` splits N over several load
 generators through a pluggable `LOAD_REMOTE_CMD`; `outbound_uas.sh` starts the called-party UAS (`tests/sipp/uas_callee.xml`,
 one process per clip) and `outbound_driver.py` keeps C outbound calls up at <= R cps (token from `CALLS_API_TOKEN`);
-`collect.py --profile aws` judges per-scenario expected outcomes (>= 99%), engine CPU p95 <= 70% and app box CPU p95 <= 80%
+`collect.py --profile aws` judges per-scenario expected outcomes (>= 99%), engine CPU p95 < 70% and app box CPU p95 <= 80%
 of the box, decision p95 <= 1.5 s and first prompt p95 <= 1 s (the default `local` profile keeps the single-host limits).
 Its Python tests run with `python3 -I -m unittest discover -s tests/load -p test_collect.py`.
 

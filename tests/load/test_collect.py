@@ -1015,6 +1015,93 @@ class MultiGenerator(unittest.TestCase):
             self.assertIn("-l 1", logs[1].read_text())
             self.assertFalse(logs[2].exists())                      # 0 calls for the third generator: nothing started
 
+    def test_sipp_total_needs_every_generator(self):
+        with tempfile.TemporaryDirectory() as t:
+            logs = []
+            for i, created in enumerate(("750", "750", None, "750")):
+                f = Path(t) / f"sipp.{i}.log"
+                f.write_text(f"  Total Calls created  |  0  |  {created}\n" if created else "ssh: connect to host g3: No route to host\n")
+                logs.append(str(f))
+            files = " ".join(logs)
+            r = self.bash(f'echo "[$(sipp_total "Total Calls created" 4 {files})]"; echo "[$(sipp_reporting {files})]"; '
+                          f'echo "[$(sipp_total "Total Calls created" 3 {logs[0]} {logs[1]} {logs[3]})]"; '
+                          f'echo "[$(sipp_generators 1000 "g1 g2 g3 g4")] [$(sipp_generators 2 "a b c")]"')
+        self.assertEqual(r.stdout.splitlines(), ["[]", "[3]", "[2250]", "[4] [2]"], r.stderr)
+
+    def test_run_sipp_hosts_records_each_generator_rc(self):
+        with tempfile.TemporaryDirectory() as t:
+            xml = Path(t) / "x.xml"
+            xml.write_text("<scenario/>")
+            plug = Path(t) / "plug.sh"
+            plug.write_text('#!/bin/bash\n[ "$1" = bad ] && { echo "ssh: no route" >&2; exit 255; }\necho ok\n')
+            plug.chmod(0o755)
+            r = self.bash(f'run_sipp_hosts "g1 bad" "" 1.1.1.1 60 {xml} /r T:1 RUN 10 2 30 {t}/s; echo rc=$?', {"LOAD_REMOTE_CMD": str(plug)})
+            self.assertIn("rc=255", r.stdout, r.stderr)
+            self.assertEqual((Path(t) / "s.0.rc").read_text().strip(), "0")
+            self.assertEqual((Path(t) / "s.1.rc").read_text().strip(), "255")
+
+
+class RemotePidstat(unittest.TestCase):
+    """remote_pidstat.sh through the `local` host, with fake ss / pidstat on the PATH."""
+    SCRIPT = Path(__file__).resolve().parent / "remote_pidstat.sh"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        (t / "bin").mkdir()
+        (t / "bin" / "ss").write_text('#!/bin/sh\ncase "$*" in *":8100"*) echo \'LISTEN users:(("py",pid=4100,fd=3))\';; '
+                                      '*":8088"*) echo \'LISTEN users:(("uv",pid=4088,fd=3))\';; esac\n')
+        (t / "bin" / "pidstat").write_text('#!/bin/sh\necho "# Time PID %CPU args=$*"; exec sleep 30\n')
+        for f in (t / "bin").iterdir():
+            f.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{t / 'bin'}:{os.environ['PATH']}")
+        self.t = t
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_script(self, *args):
+        return subprocess.run(["bash", str(self.SCRIPT), *args], capture_output=True, text=True, timeout=30, env=self.env)
+
+    def test_start_then_stop_fetches_the_files(self):
+        r = self.run_script("start", "local", str(self.t / "remote"), "1", "voice-app=8100", "decision-engine=8088")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pid = int((self.t / "remote" / "pidstat.pid").read_text())
+        time.sleep(0.2)
+        r = self.run_script("stop", "local", str(self.t / "remote"), str(self.t / "dest"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.t / "dest" / "procs.tsv").read_text(), "voice-app\t4100\ndecision-engine\t4088\n")
+        self.assertIn("args=-h -u -r -p 4100,4088 1", (self.t / "dest" / "pidstat.txt").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_missing_listener_and_missing_files_fail(self):
+        r = self.run_script("start", "local", str(self.t / "remote"), "1", "voice-app=8100", "x=9999")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no listener on TCP 9999", r.stderr)
+        self.assertFalse((self.t / "remote" / "pidstat.pid").exists())
+        r = self.run_script("stop", "local", str(self.t / "nothing"), str(self.t / "dest"))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.run_script("start", "local", "relative/dir", "1", "a=1").returncode, 2)
+        self.assertEqual(self.run_script("start", "local", "/tmp/x", "1", "a;b=1").returncode, 2)
+
+
+class LadderOptions(unittest.TestCase):
+    LADDER = Path(__file__).resolve().parent / "load_ladder.sh"
+
+    def test_aws_profile_needs_explicit_box_sizes(self):
+        def run(**env):
+            e = {k: v for k, v in os.environ.items() if k not in ("ENGINE_CORES", "APP_CORES", "COLLECT_ARGS")}
+            return subprocess.run(["bash", str(self.LADDER), "--no-stack", "--profile", "aws", "prov", "10"], capture_output=True,
+                                  text=True, timeout=30, env=dict(e, **env))
+        r = run()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs ENGINE_CORES", r.stderr)
+        r = run(ENGINE_CORES="8")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs APP_CORES", r.stderr)
+        self.assertEqual(run(ENGINE_CORES="8", APP_CORES="x").returncode, 2)
+
 
 class OutboundUas(unittest.TestCase):
     SCRIPT = Path(__file__).resolve().parent / "outbound_uas.sh"

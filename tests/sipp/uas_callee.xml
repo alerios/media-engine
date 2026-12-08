@@ -3,7 +3,8 @@
 <!-- Called party for the outbound load tests: same flow as uas_play.xml, but the ring time and the BYE wait are
      parameters too, and it is meant to take many calls at once in one SIPp process (one process per clip, see
      tests/load/outbound_uas.sh). Substituted by sed into a temp copy before it runs (SIPp cannot substitute a pcap path):
-       @PCAP@          pcap played to the engine after the ACK, path relative to tests/sipp (pcap/amd_<clip>_pcmu.pcap)
+       @PCAP@          pcap played to the engine after the ACK: an absolute path to tests/sipp/pcap/amd_<clip>_pcmu.pcap in
+                       the checkout (or /work/... in the compose container), filled in by outbound_uas.sh
        @ANSWER_MS@     180 Ringing, then this long before the 200 OK (milliseconds)
        @BYE_WAIT_MS@   how long to wait for the engine's BYE before sending our own (milliseconds)
      The clips: person = person.wav + 10 s silence + yes-book-it.wav, voicemail, voicemail-after-ringtone, and screener

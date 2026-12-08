@@ -27,10 +27,17 @@
 #                                                 Output: step-N/sipp.<i>.log per host, concatenated into sipp.log.
 #   SIPP_LOCAL_IPS=                               space separated, one per SIPP_HOSTS entry: that generator's -i/-mi (default
 #                                                 SIPP_LOCAL_IP for all)
-#   APP_CORES=                                    cores of the voice-app box, written to meta.json (app box CPU rule, aws profile)
+#   APP_CORES=                                    cores of the voice-app box, written to meta.json (app box CPU rule, aws profile;
+#                                                 --profile aws refuses to start without it or --app-cores in COLLECT_ARGS)
 #   STEP_HOOK_BG=                                 shell command started at the start of every step and waited for at its end,
 #                                                 with STEP_DIR and STEP_N exported (for the mixed run: run outbound_driver.py
 #                                                 there with --out "$STEP_DIR/outbound.jsonl" and --duration for the step)
+#   STEP_START_HOOK=                              shell command run (and waited for) before the step's load starts, and
+#   STEP_END_HOOK=                                one run after the step's load and scrapes (before the call logs are copied
+#                                                 from CALLS_DIR, and before the step is judged); same
+#                                                 exports. For a remote app box: start pidstat there, then fetch its files into
+#                                                 "$STEP_DIR/hosts/<name>/" (tests/load/remote_pidstat.sh start|stop does both).
+#                                                 A non-zero exit of any hook fails the step (meta.json hook_rc).
 #   COLLECT_ARGS=                                 extra collect.py options (--engine-cores, --app-cores, --first-prompt-p95-ms ...)
 #   ENGINE_METRICS_HOST=127.0.0.1                 call-engine health/metrics (port 9001) is scraped on it
 #   VOICEAPP_WORKERS=1                            voice-app worker processes. 1 = a single uvicorn on :8100 (the "before"
@@ -48,7 +55,9 @@
 #   VOICE_JEV_DIR=../voice-jev   TTS_PROVIDER=mock   DECISION_PROFILE (defaults to <provider>)   DECIDE_MAX_INFLIGHT
 #   STEP_PIDSTAT_SECS=1                           pidstat interval
 #   ENGINE_CORES=$(nproc)                         cores of the call-engine box, written to meta.json (the CPU limit is 70% of
-#                                                 this many cores); set it when the engine runs on another box (--no-stack)
+#                                                 this many cores); set it when the engine runs on another box (--no-stack).
+#                                                 --profile aws has no default: it refuses to start without ENGINE_CORES or
+#                                                 --engine-cores in COLLECT_ARGS
 #   NO_BUILD=1                                    stack mode: no image build (up --no-build for call-engine; the sipp image
 #                                                 must already exist, or the sipp run builds it on first use)
 # Safety: only starts and kills its own processes; compose project media-engine-e2e only; never touches other containers.
@@ -72,6 +81,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$PROFILE" in local|aws) ;; *) echo "bad --profile '$PROFILE'" >&2; exit 2 ;; esac
+if [ "$PROFILE" = aws ]; then   # the box sizes must be explicit: this machine's nproc is not the engine's or the app's box
+  [ -n "${ENGINE_CORES:-}" ] || [[ " ${COLLECT_ARGS:-} " == *" --engine-cores "* ]] || { echo "--profile aws needs ENGINE_CORES (or --engine-cores in COLLECT_ARGS)" >&2; exit 2; }
+  [ -n "${APP_CORES:-}" ] || [[ " ${COLLECT_ARGS:-} " == *" --app-cores "* ]] || { echo "--profile aws needs APP_CORES (or --app-cores in COLLECT_ARGS)" >&2; exit 2; }
+fi
+for v in ENGINE_CORES APP_CORES; do case "${!v:-1}" in *[!0-9]*|0) echo "bad $v '${!v}'" >&2; exit 2 ;; esac; done
+if [ -z "${ENGINE_CORES:-}" ]; then
+  if [ "$PROFILE" = aws ]; then ENGINE_CORES=null; else ENGINE_CORES="$(nproc)"; fi
+fi
 PROVIDER="${1:?usage: load_ladder.sh [options] <provider> [steps...]}"; shift
 STEPS="${*:-10 25 50 100 200}"
 for s in $STEPS; do case "$s" in ''|*[!0-9]*|0) echo "bad step '$s'" >&2; exit 2 ;; esac; done
@@ -275,31 +292,45 @@ for N in $STEPS; do
   set -m
   ( while :; do { date +%T; docker stats --no-stream --format '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' $("${COMPOSE[@]}" ps -q 2>/dev/null | grep -v '^$' | grep -v sipp); } >>"$D/docker_stats.txt" 2>&1; sleep 5; done ) & DSPID=$!; BG+=(-$DSPID); set +m
 
+  HOOK_RC=""
+  run_hook() { # name command: run it now with STEP_DIR / STEP_N, output to hook-<name>.log, rc into HOOK_RC
+    local rc; STEP_DIR="$D" STEP_N="$N" bash -c "$2" >"$D/hook-$1.log" 2>&1; rc=$?
+    [ "$rc" -ne 0 ] && echo "step hook $1 exited with $rc (see $D/hook-$1.log)"
+    HOOK_RC="$HOOK_RC${HOOK_RC:+,}\"$1\":$rc"
+  }
+  [ -n "${STEP_START_HOOK:-}" ] && run_hook start "$STEP_START_HOOK"
   HOOKPID=""
   if [ -n "${STEP_HOOK_BG:-}" ]; then STEP_DIR="$D" STEP_N="$N" bash -c "$STEP_HOOK_BG" >"$D/hook.log" 2>&1 & HOOKPID=$!; BG+=($HOOKPID); fi
   T0=$(date +%s)
   run_sipp "$N" "$RATE" "$TOTAL" "$TMO" "$XML" "$RUN" >"$D/sipp.log" 2>&1; SIPP_RC=$?
   T1=$(date +%s)
-  [ -n "$HOOKPID" ] && { wait "$HOOKPID" || echo "step hook exited with $? (see $D/hook.log)"; }
+  if [ -n "$HOOKPID" ]; then
+    wait "$HOOKPID"; rc=$?; [ "$rc" -ne 0 ] && echo "step hook exited with $rc (see $D/hook.log)"
+    HOOK_RC="$HOOK_RC${HOOK_RC:+,}\"bg\":$rc"
+  fi
   # let in-flight calls finish and logs flush
   for _ in $(seq 1 60); do [ "$(active_calls)" = "0" ] && break; sleep 1; done
   sleep 2
   [ -n "$PSPID" ] && kill "$PSPID" 2>/dev/null; kill -- -"$DSPID" 2>/dev/null
   wait "$PSPID" "$DSPID" 2>/dev/null
   scrape_all "$D" after
+  [ -n "${STEP_END_HOOK:-}" ] && run_hook end "$STEP_END_HOOK"   # before the call logs are copied: it may sync them into CALLS_DIR
   ls "$CALLS_DIR" 2>/dev/null | sort | comm -13 "$D/.calls_before" - | while read -r f; do cp "$CALLS_DIR/$f" "$D/calls/"; done
   rm -f "$D/.calls_before"
-  sipp_total() { # pattern -> sum over the per-generator logs (the single log when there is one host), empty if none has it
-    local logs=("$D/sipp.log"); [ -n "${SIPP_HOSTS:-}" ] && logs=("$D"/sipp.[0-9]*.log)
-    local f v sum="" ; for f in "${logs[@]}"; do v="$(grep -E "$1" "$f" 2>/dev/null | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"; [ -n "$v" ] && sum=$(( ${sum:-0} + v )); done; echo "$sum"
-  }
-  CREATED="$(sipp_total 'Total Calls created')"; SUCC="$(sipp_total 'Successful call +\|')"; FAILD="$(sipp_total 'Failed call +\|')"
+  # Totals over the generator logs (sipp_ssh.sh). With several generators, one that never reported (ssh failed, host down)
+  # makes the totals empty, so CREATED falls back to 3N and the step fails instead of passing at reduced load.
+  if [ -n "${SIPP_HOSTS:-}" ]; then
+    LOGS=("$D"/sipp.[0-9]*.log); GEN_WANT="$(sipp_generators "$N" "$SIPP_HOSTS")"; GEN_GOT="$(sipp_reporting "${LOGS[@]}")"
+  else LOGS=("$D/sipp.log"); GEN_WANT=1; GEN_GOT=null; fi
+  CREATED="$(sipp_total 'Total Calls created' "$GEN_WANT" "${LOGS[@]}")"
+  SUCC="$(sipp_total 'Successful call +\|' "$GEN_WANT" "${LOGS[@]}")"; FAILD="$(sipp_total 'Failed call +\|' "$GEN_WANT" "${LOGS[@]}")"
+  [ "$GEN_GOT" = null ] && GEN_WANT=null
   # Held phase (for calls per voice-app core), in seconds after pidstat started (collect.py reads each sample's Time column): from when N calls are up
   # (arrivals at RATE/s reach N after ceil(N/RATE) s, plus the lag SIPp took to start) to the last arrival (TOTAL/RATE s).
   HELD_LAG=$((T0 - PS_START)); HELD_START=$(( (N + RATE - 1) / RATE + HELD_LAG )); HELD_END=$(( TOTAL / RATE + HELD_LAG ))
-  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s,"cores":%s,"app_cores":%s}\n' \
+  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s,"cores":%s,"app_cores":%s,"sipp_generators_expected":%s,"sipp_generators_reporting":%s,"hook_rc":{%s}}\n' \
     "$N" "$RATE" "$TOTAL" "${CREATED:-$TOTAL}" "${SUCC:-null}" "${FAILD:-null}" "$SIPP_RC" "$((T1 - T0))" "$PROVIDER" "$PASS_NO" \
-    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "${ENGINE_CORES:-$(nproc)}" "${APP_CORES:-null}" >"$D/meta.json"
+    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "$ENGINE_CORES" "${APP_CORES:-null}" "$GEN_WANT" "$GEN_GOT" "$HOOK_RC" >"$D/meta.json"
   echo "sipp rc=$SIPP_RC duration=$((T1 - T0))s; call logs: $(ls "$D/calls" | wc -l)"
 
   # judge this step alone (collect.py reads step-* dirs of a results dir: use a one-step view)

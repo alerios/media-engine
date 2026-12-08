@@ -65,8 +65,9 @@ print_targets() {
 }
 
 xml_for() { # clip -> generated xml text with the pcap path for a remote checkout, or the container when $1 = compose
-  local clip="$1" root="$2"
-  sed -e "s#@PCAP@#$root/tests/sipp/pcap/$(pcap_of "$clip")#" -e "s/@ANSWER_MS@/$ANSWER_MS/g" -e "s/@BYE_WAIT_MS@/$BYE_WAIT_MS/g" tests/sipp/uas_callee.xml
+  local clip="$1" root="$2" er
+  er="$(printf '%s' "$root" | sed 's/[#&\\]/\\&/g')"   # escape the sed replacement (#, & and \ in the path)
+  sed -e "s#@PCAP@#$er/tests/sipp/pcap/$(pcap_of "$clip")#" -e "s/@ANSWER_MS@/$ANSWER_MS/g" -e "s/@BYE_WAIT_MS@/$BYE_WAIT_MS/g" tests/sipp/uas_callee.xml
 }
 
 start_one() { # entry clip index

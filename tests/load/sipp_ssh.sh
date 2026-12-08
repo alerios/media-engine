@@ -64,7 +64,8 @@ remote_install_xml_cmd() {
 # run_sipp_hosts <hosts (space separated)> <local ips (space separated, "" = use <default ip> for all)> <default ip> <timeout_s>
 #                <local_xml> <remote_dir> <target> <run> <n> <rate> <total> <log prefix>
 # Splits N (concurrent calls), RATE (calls/s, at least 1 per generator) and TOTAL across the G hosts and runs one sipp per
-# host in parallel; each host's output goes to <log prefix>.<i>.log and its Call-IDs carry "h<i>". Returns the highest rc.
+# host in parallel; each host's output goes to <log prefix>.<i>.log (its exit code to <log prefix>.<i>.rc) and its Call-IDs
+# carry "h<i>". Returns the highest rc.
 run_sipp_hosts() {
   local hosts="$1" ips="$2" dip="$3" tmo="$4" lxml="$5" rd="$6" target="$7" run="$8" n="$9" rate="${10}" total="${11}" logp="${12}"
   local -a H I; read -r -a H <<<"$hosts"; read -r -a I <<<"$ips"
@@ -76,10 +77,42 @@ run_sipp_hosts() {
     ri="$(split_share "$rate" "$g" "$i")"; [ "$ri" -lt 1 ] && ri=1
     [ "$ni" -lt 1 ] && continue
     lip="${I[$i]:-$dip}"
-    ( remote_exec "${H[$i]}" "$(remote_install_xml_cmd "$rd" "$xml" "$b64") && $(remote_sipp_cmd "$rd" "$target" "$lip" "$xml" "${run}h$i" "$ni" "$ri" "$ti" "$tmo")" ) \
-      >"$logp.$i.log" 2>&1 &
+    ( remote_exec "${H[$i]}" "$(remote_install_xml_cmd "$rd" "$xml" "$b64") && $(remote_sipp_cmd "$rd" "$target" "$lip" "$xml" "${run}h$i" "$ni" "$ri" "$ti" "$tmo")"
+      echo "$?" >"$logp.$i.rc" ) >"$logp.$i.log" 2>&1 &
     pids+=($!)
   done
-  for p in "${pids[@]}"; do wait "$p" || { local r=$?; [ "$r" -gt "$rc" ] && rc=$r; }; done
+  for p in "${pids[@]}"; do wait "$p"; done
+  for i in "${!H[@]}"; do
+    [ -f "$logp.$i.log" ] || continue
+    p="$(cat "$logp.$i.rc" 2>/dev/null)"; [ -n "$p" ] || p=1
+    [ "$p" -gt "$rc" ] && rc=$p
+  done
   return "$rc"
+}
+
+# sipp_generators <n> <hosts (space separated)> -> how many generators get at least one call (run_sipp_hosts skips the rest)
+sipp_generators() {
+  local -a H; read -r -a H <<<"$2"
+  local g="${#H[@]}"; echo $(( $1 < g ? $1 : g ))
+}
+
+# sipp_total <pattern> <expected logs> <log files...> -> sum of the pattern's value (the 3rd `|` column of SIPp's last
+# statistics screen) over the logs; EMPTY when fewer than <expected logs> logs hold the value (a generator that never ran
+# or died before its stats must not shrink the total: the caller then falls back to the planned total and the step fails).
+sipp_total() {
+  local pat="$1" want="$2" f v sum=0 got=0; shift 2
+  for f in "$@"; do
+    v="$(grep -E "$pat" "$f" 2>/dev/null | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
+    case "$v" in ''|*[!0-9]*) continue ;; esac
+    sum=$(( sum + v )); got=$(( got + 1 ))
+  done
+  [ "$got" -ge "$want" ] && [ "$got" -ge 1 ] && echo "$sum"
+  return 0
+}
+
+# sipp_reporting <log files...> -> how many logs hold a "Total Calls created" value
+sipp_reporting() {
+  local f n=0
+  for f in "$@"; do grep -qE 'Total Calls created' "$f" 2>/dev/null && n=$(( n + 1 )); done
+  echo "$n"
 }
