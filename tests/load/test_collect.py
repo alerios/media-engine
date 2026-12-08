@@ -611,6 +611,45 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(collect.EXPECTED_REASONS, {"inbound": "booked", "person": "booked", "voicemail": "voicemail_left",
                                                     "voicemail-after-ringtone": "voicemail_left", "screener": "screened"})
 
+    def test_expect_override_changes_verdict_and_report(self):
+        out = [("person", "agent_hold")] * 50 + [("voicemail", "voicemail_left")] * 50
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, [], out)
+            default = collect.build_row(d)
+            self.assertFalse(default["pass"])                       # default: person must end booked
+            self.assertEqual(default["scenarios"]["person"]["expected_reason"], "booked")
+            row = collect.build_row(d, expect={"person": "agent_hold"})
+            self.assertTrue(row["pass"], row["fail_reasons"])
+            self.assertEqual(row["scenarios"]["person"]["expected_reason"], "agent_hold")
+            self.assertEqual(row["scenarios"]["voicemail"]["expected_reason"], "voicemail_left")   # others untouched
+            md = collect.render_markdown([row], expect={"person": "agent_hold"})
+            self.assertIn("person -> agent_hold", md)
+            self.assertIn("voicemail -> voicemail_left", md)
+            self.assertIn("person -> booked", collect.render_markdown([default]))
+            self.assertEqual(collect.EXPECTED_REASONS["person"], "booked")   # the module default is never mutated
+
+    def test_expect_cli_option(self):
+        out = [("person", "agent_hold")] * 10
+        with tempfile.TemporaryDirectory() as t:
+            self.write(t, [], out)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(collect.main([t, "--no-write"]), 1)
+                self.assertEqual(collect.main([t, "--no-write", "--expect", "person=agent_hold"]), 0)
+                self.assertEqual(collect.main([t, "--no-write", "--expect", "person=booked", "--expect", "person=agent_hold"]), 0)
+
+    def test_expect_rejects_bad_values(self):
+        for bad in ("person", "=x", "person=", "person= ", "nobody=booked"):
+            with self.assertRaises(ValueError, msg=bad):
+                collect.parse_expect([bad])
+        self.assertEqual(collect.parse_expect(["person=agent_hold", "screener=screened"]), {"person": "agent_hold", "screener": "screened"})
+        self.assertEqual(collect.parse_expect([]), {})
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stderr(io.StringIO()):
+            self.write(t, [], [("person", "booked")])
+            for bad in ("nobody=x", "person="):
+                with self.assertRaises(SystemExit) as cm:
+                    collect.main([t, "--no-write", "--expect", bad])
+                self.assertEqual(cm.exception.code, 2)
+
     def test_mixed_step_passes_per_scenario(self):
         out = [("person", "booked")] * 3 + [("voicemail", "voicemail_left")] * 2 + [("voicemail-after-ringtone", "voicemail_left"), ("screener", "screened")]
         with tempfile.TemporaryDirectory() as t:

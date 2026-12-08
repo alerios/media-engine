@@ -175,7 +175,11 @@ generators through a pluggable `LOAD_REMOTE_CMD`; `outbound_uas.sh` starts the c
 one process per clip) and `outbound_driver.py` keeps C outbound calls up at <= R cps (token from `CALLS_API_TOKEN`);
 `collect.py --profile aws` judges per-scenario expected outcomes (>= 99%), engine CPU p95 < 70% and app box CPU p95 <= 80%
 of the box, decision p95 <= 1.5 s and first prompt p95 <= 1 s (the default `local` profile keeps the single-host limits).
-Its Python tests run with `python3 -I -m unittest discover -s tests/load -p test_collect.py`.
+`collect.py --expect SCENARIO=REASON` (repeatable) overrides one scenario's expected end reason for a run (e.g. `person=agent_hold`).
+`UAS_PAD_SECS=N` makes `outbound_uas.sh` callees send N seconds of PCMU silence after the clip (`tests/sipp/pcap/pad_pcap.py`), so
+holds longer than `RTP_TIMEOUT_SECS` are not cut; raise `UAS_BYE_WAIT_MS` above the longest call (default with a pad: (N+60) s).
+Its Python tests run with `python3 -I -m unittest discover -s tests/load -p test_collect.py` (pad tool:
+`python3 -I -m unittest discover -s tests/sipp/pcap -p test_pad_pcap.py`).
 
 The API docs (`docs/api`: AsyncAPI files, SIP header reference, index) have Python tests that need PyYAML:
 `python3 -I -m unittest discover -s tests/docs`.

@@ -60,6 +60,27 @@ EXPECTED_REASON = "booked"     # the inbound scenario (yes-book-it clip)
 # called party's clip: person (person.wav + pause + yes-book-it.wav), voicemail, voicemail-after-ringtone, screener.
 EXPECTED_REASONS = {"inbound": "booked", "person": "booked", "voicemail": "voicemail_left",
                     "voicemail-after-ringtone": "voicemail_left", "screener": "screened"}
+
+
+def expected_reasons(overrides=None):
+    """EXPECTED_REASONS with per-run overrides applied ({scenario: reason})."""
+    return {**EXPECTED_REASONS, **(overrides or {})}
+
+
+def parse_expect(items):
+    """['person=agent_hold', ...] -> {scenario: reason}. ValueError on a malformed item, an unknown scenario or an empty reason."""
+    out = {}
+    for it in items or ():
+        name, sep, reason = it.partition("=")
+        name, reason = name.strip(), reason.strip()
+        if not sep or not name:
+            raise ValueError(f"--expect {it!r}: want SCENARIO=REASON")
+        if name not in EXPECTED_REASONS:
+            raise ValueError(f"--expect {it!r}: unknown scenario {name!r} (known: {', '.join(EXPECTED_REASONS)})")
+        if not reason:
+            raise ValueError(f"--expect {it!r}: empty reason")
+        out[name] = reason
+    return out
 # -----------------------------------------------------------------------------------------------------
 
 SERVICES = ("media-engine",)
@@ -516,7 +537,7 @@ def load_outbound(step_dir):
     return by_id, started, rejected
 
 
-def scenario_stats(logs, started_inbound, by_id, started_out, rejected=None):
+def scenario_stats(logs, started_inbound, by_id, started_out, rejected=None, expect=None):
     """Per scenario: started, logs, calls with the expected reason, pct, first prompt and decision latency. Logs whose
     engineCallId is in by_id belong to that outbound scenario, every other log is inbound. Without any call logs the
     percentage is None (no data), never 0."""
@@ -528,7 +549,7 @@ def scenario_stats(logs, started_inbound, by_id, started_out, rejected=None):
         started["inbound"] = started_inbound
     out = {}
     for name in sorted(started):
-        want = EXPECTED_REASONS.get(name, EXPECTED_REASON)
+        want = expected_reasons(expect).get(name, EXPECTED_REASON)
         reasons, fp, dec = call_log_stats(groups.get(name, []))
         n = started[name]
         out[name] = {
@@ -541,7 +562,7 @@ def scenario_stats(logs, started_inbound, by_id, started_out, rejected=None):
     return out
 
 
-def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=None, engine_profile=None):
+def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=None, engine_profile=None, expect=None):
     d = Path(step_dir)
     hosts = host_dirs(d)
     meta = json.loads(_read(d / "meta.json") or "{}")
@@ -589,7 +610,7 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
     by_id, started_out, rejected = load_outbound(d)
     for sc in rejected:                          # a scenario whose every attempt was refused still gets its row (pct no data)
         started_out.setdefault(sc, 0)
-    scenarios = scenario_stats(logs, started, by_id, started_out, rejected)
+    scenarios = scenario_stats(logs, started, by_id, started_out, rejected, expect)
     booked_pct = (scenarios.get("inbound") or {}).get("pct")
 
     ps, app_series, eng_series = {}, None, None
@@ -690,7 +711,7 @@ def _expected_cell(r):
     return "; ".join(f'{n} {_f(v["pct"], "{:.1f}")}' for n, v in sc.items())
 
 
-def render_markdown(rows, pass_no=1, limits=None):
+def render_markdown(rows, pass_no=1, limits=None, expect=None):
     lim = limits or resolve_limits(pass_no)
     cores = next((r.get("cores") for r in rows if r.get("cores")), None) or os.cpu_count()
     procs = (*ENGINE_PROFILES[engine_profile_name(rows[0].get("engine_profile") if rows else None)]["processes"], "voice-app", "decision-engine")
@@ -715,7 +736,7 @@ def render_markdown(rows, pass_no=1, limits=None):
     cmp_ = "<=" if lim.get("inclusive") else "<"
     fp = f", first prompt p95 {cmp_} {lim['first_prompt_p95_ms']:g} ms" if lim.get("first_prompt_p95_ms") is not None else ""
     app = f", app box (voice-app + Decision Engine) CPU p95 <= {APP_CPU_BOX_FRACTION:.0%} of the box" if lim.get("app_cpu") else ""
-    expect = ", ".join(f"{n} -> {w}" for n, w in EXPECTED_REASONS.items())
+    expect = ", ".join(f"{n} -> {w}" for n, w in expected_reasons(expect).items())
     out.append(f"Criteria (Pass {pass_no}): per scenario >= {MIN_EXPECTED_PCT:g}% of started calls end with the expected reason ({expect}), "
                f"sip_rejects_total delta <= {MAX_SIP_REJECTS}, "
                f"playout_dropped_frames_total delta <= {MAX_PLAYOUT_DROPPED}, rtp_packets_in per started call >= {MIN_RTP_IN_PER_CALL:g}, "
@@ -751,15 +772,22 @@ def main(argv=None):
     ap.add_argument("--app-cores", type=int, help="cores of the voice-app box (default: meta.json app_cores)")
     ap.add_argument("--engine-profile", choices=sorted((*ENGINE_PROFILES, *LEGACY_NAMES)),
                     help="engine process set: media-engine (default, or meta.json engine_profile) or four-service (the old design)")
+    ap.add_argument("--expect", action="append", default=[], metavar="SCENARIO=REASON",
+                    help="override the expected end reason of a scenario for this run (repeatable), e.g. --expect person=agent_hold; "
+                    "scenarios: " + ", ".join(EXPECTED_REASONS))
     ap.add_argument("--no-write", action="store_true", help="print only; do not write summary.{md,json}")
     args = ap.parse_args(argv)
+    try:
+        expect = parse_expect(args.expect)
+    except ValueError as e:
+        ap.error(str(e))
     dirs = step_dirs(args.results_dir)
     if not dirs:
         print(f"no step-* directories in {args.results_dir}", file=sys.stderr)
         return 2
     lim = resolve_limits(args.pass_no, args.profile, args.decide_p95_ms, args.first_prompt_p95_ms)
-    rows = [build_row(d, args.pass_no, lim, args.engine_cores, args.app_cores, args.engine_profile) for d in dirs]
-    md = render_markdown(rows, args.pass_no, lim)
+    rows = [build_row(d, args.pass_no, lim, args.engine_cores, args.app_cores, args.engine_profile, expect) for d in dirs]
+    md = render_markdown(rows, args.pass_no, lim, expect)
     sys.stdout.write(md)
     if not args.no_write:
         Path(args.results_dir, "summary.md").write_text(md)
