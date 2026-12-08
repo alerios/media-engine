@@ -10,12 +10,16 @@ both the clip mix and the spread over the called-party (UAS) hosts; repeat a lin
 writes such a file.
 The bearer token is read from the environment variable named by --token-env (default CALLS_API_TOKEN), is sent only in
 the Authorization header and is never printed or logged; error messages carry no headers.
-Loop: every ~50 ms top up to C calls in flight while a token bucket allows (R per second, burst 1); `GET /v1/calls` once a
-second tells which of our calls ended (state completed/failed, or gone). A 429 (engine limits) is recorded as refused and
+Loop: every ~50 ms top up to C calls in flight while a token bucket allows (refilled by the elapsed time at R per second,
+holding at most one loop's worth plus one, so R is reached at any rate); `GET /v1/calls` once a second tells which of our
+calls ended (state completed/failed, or gone). POSTs are sequential, so the practical ceiling is about 1 / POST latency
+calls/s (a few hundred per second against a local engine); the summary's `achieved_cps` (accepted calls over the launch
+window) shows what was reached. A 429 (engine limits) is recorded as refused and
 backs the driver off for a second. It stops launching after --duration seconds or --total calls, then waits up to
---drain-secs for the rest. --out gets one JSON line per attempt {callId, scenario, to, accepted, status, t}: collect.py reads
+--drain-secs for the rest. --out (truncated at start) gets one JSON line per attempt {callId, scenario, to, accepted, status, t}: collect.py reads
 it (step-<N>/outbound.jsonl) to tie voice-app call logs (engineCallId == callId) to their scenario. A summary JSON goes to
 stdout. Exit 0 when at least one call was accepted and none got an unexpected status (401/403/404/5xx), 1 otherwise.
+Redirects are not followed (a 3xx is an unexpected status), so the token never goes to another host.
 Standard library only.
 """
 from __future__ import annotations
@@ -49,9 +53,17 @@ def read_targets(path):
     return out
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies request headers (Authorization too) onto a redirect, even to another host: never follow one."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Api:
     def __init__(self, base, token, timeout=10.0):
         self.base, self._token, self.timeout = base.rstrip("/"), token, timeout
+        self._opener = urllib.request.build_opener(_NoRedirect)
 
     def call(self, method, path, body=None):
         """-> (status, parsed JSON or None). Network errors -> (0, None). The token never leaves this method."""
@@ -59,10 +71,11 @@ class Api:
         req = urllib.request.Request(self.base + path, data=data, method=method,
                                      headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self._opener.open(req, timeout=self.timeout) as r:
                 status, raw = r.status, r.read()
         except urllib.error.HTTPError as e:
-            status, raw = e.code, e.read()
+            with e:
+                status, raw = e.code, e.read()
         except (urllib.error.URLError, OSError, ValueError):
             return 0, None
         try:
@@ -80,7 +93,7 @@ def run(api, targets, calls, rate, duration, total, from_user, app, timeout_secs
     stats = {"attempts": 0, "accepted": 0, "refused_429": 0, "errors": 0, "ended": 0, "failed": 0, "peak_inflight": 0,
              "by_scenario": {}, "by_status": {}}
     next_poll, backoff_until, i = start, start, 0
-    launching = True
+    launching, launch_end = True, None
 
     def refresh():
         status, body = api.call("GET", "/v1/calls")
@@ -100,10 +113,11 @@ def run(api, targets, calls, rate, duration, total, from_user, app, timeout_secs
     while True:
         now = clock()
         if launching and (now - start >= duration or (total is not None and stats["accepted"] >= total)):
-            launching = False
+            launching, launch_end = False, now
         if not launching and (not inflight or now - start >= duration + drain_secs):
             break
-        tokens = min(1.0, tokens + (now - last_refill) * rate)
+        dt = now - last_refill
+        tokens = min(1.0 + rate * max(tick_s, dt), tokens + dt * rate)   # never drops what one loop period earned
         last_refill = now
         if now >= next_poll:
             refresh()
@@ -138,6 +152,8 @@ def run(api, targets, calls, rate, duration, total, from_user, app, timeout_secs
                 out.flush()
         sleep(tick_s)
     stats["elapsed_s"] = round(clock() - start, 1)
+    window = (launch_end if launch_end is not None else clock()) - start
+    stats["achieved_cps"] = round(stats["accepted"] / window, 2) if window > 0 else None
     stats["still_inflight"] = len(inflight)
     return stats
 
@@ -169,7 +185,7 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print(f"targets: {e}", file=sys.stderr)
         return 2
-    out = open(args.out, "a") if args.out else None
+    out = open(args.out, "w") if args.out else None
     try:
         stats = run(Api(args.api, token), targets, args.calls, args.rate, args.duration, args.total, args.from_user,
                     args.app, args.timeout_secs, out, args.drain_secs)

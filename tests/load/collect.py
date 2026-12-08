@@ -31,6 +31,8 @@ from pathlib import Path
 # ---- pass criteria: the single place to change them -------------------------------------------------
 MIN_EXPECTED_PCT = 99.0        # per scenario: at least this % of its started calls end with the scenario's expected reason
 MIN_BOOKED_PCT = MIN_EXPECTED_PCT   # legacy name
+MAX_OUTBOUND_ERRORS = 0        # outbound POSTs answered with anything but 201/429 (0 = no answer, 403, 404, 5xx...)
+MAX_OUTBOUND_REFUSED_PCT = 1.0 # 429s as % of the step's outbound attempts: above this the driver did not reach its C or R
 MAX_SIP_REJECTS = 0            # sip_rejects_total delta must not exceed this (call-engine has no RTP-timeout counter)
 MAX_PLAYOUT_DROPPED = 0        # playout_dropped_frames_total delta must not exceed this
 DECIDE_P95_LIMIT_MS = {1: 800.0, 2: 1500.0}   # speech end -> decision p95 per pass (Pass 1 mock, Pass 2 real)
@@ -39,8 +41,9 @@ APP_CPU_BOX_FRACTION = 0.80    # voice-app + Decision Engine box: p95 of their s
 # limit, no app-box rule). "aws" is the multi-box rig: decision p95 <= 1.5 s, first prompt p95 <= 1 s, app box CPU p95 <= 80%.
 # None = not checked. --decide-p95-ms / --first-prompt-p95-ms override a profile.
 PROFILES = {
-    "local": {"decide_p95_ms": None, "first_prompt_p95_ms": None, "app_cpu": False, "inclusive": False},
-    "aws": {"decide_p95_ms": 1500.0, "first_prompt_p95_ms": 1000.0, "app_cpu": True, "inclusive": True},
+# "explicit_cores": the engine box's cores must come from meta.json or --engine-cores (no fallback to this machine's count).
+    "local": {"decide_p95_ms": None, "first_prompt_p95_ms": None, "app_cpu": False, "inclusive": False, "explicit_cores": False},
+    "aws": {"decide_p95_ms": 1500.0, "first_prompt_p95_ms": 1000.0, "app_cpu": True, "inclusive": True, "explicit_cores": True},
 }
 ENGINE_CPU_BOX_FRACTION = 0.70  # call-engine (media + SIP in one process): p95 of the 1 s pidstat %CPU samples must stay below
                                # this fraction of the box (100 = one core; limit = fraction x 100 x cores, cores from meta.json)
@@ -63,7 +66,7 @@ PROCESSES = ("call-engine", "voice-app", "decision-engine")
 # Engine process profiles: which processes make up "the engine box" and which service exposes which judged counter.
 #   call-engine   the current design, one process (SIP + RTP + bridge + VAD), everything on :9001.
 #   four-service  the old design (media-scheduler, media-node, call-api, sip-endpoint, one container each, health ports 9001-9004
-#                 in that order; commit 8d914b4 of the local history). Its counters live in two services: sip_rejects_total on
+#                 in that order; the earlier four-service design, before ADR 0002). Its counters live in two services: sip_rejects_total on
 #                 sip-endpoint, rtp_packets_in_total and playout_dropped_frames_total on media-node; it has no engine VAD, so the
 #                 VAD counters are absent (= 0). The engine CPU rule applies to the SUM of the four processes per sample, so old
 #                 and new steps are judged by the same rule ("% of the box"). Select with --engine-profile or meta.json
@@ -341,6 +344,18 @@ def judge(row, pass_no=1, limits=None):
     fails = []
     if row.get("restarted"):
         fails.append("restart detected during the step: " + ", ".join(row["restarted"]))
+    exp_g, got_g = row.get("sipp_generators_expected"), row.get("sipp_generators_reporting")
+    if exp_g is not None and got_g != exp_g:
+        fails.append(f"load generators: {got_g} of {exp_g} reported their calls (see sipp.<i>.log)")
+    for hook, rc in sorted((row.get("hook_rc") or {}).items()):
+        if rc:
+            fails.append(f"step hook {hook} exited {rc}")
+    ob = row.get("outbound_attempts") or 0
+    oerr, oref = row.get("outbound_errors") or 0, row.get("outbound_refused") or 0
+    if oerr > MAX_OUTBOUND_ERRORS:
+        fails.append(f"outbound POST errors {oerr} (non-201/429 answers) > {MAX_OUTBOUND_ERRORS}")
+    if ob and 100.0 * oref / ob > MAX_OUTBOUND_REFUSED_PCT:
+        fails.append(f"outbound 429 refused {oref}/{ob} ({100.0 * oref / ob:.1f}%) > {MAX_OUTBOUND_REFUSED_PCT:g}%")
     scenarios = row.get("scenarios")
     if scenarios is None:                      # legacy row: inbound only
         scenarios = {"inbound": {"expected_reason": EXPECTED_REASON, "pct": row.get("booked_pct")}}
@@ -385,11 +400,16 @@ def judge(row, pass_no=1, limits=None):
     if fp_limit is not None:
         # Judged on inbound calls only: an outbound call's first prompt waits for the callee's greeting by design
         # (person: speech then 1.2 s of silence; voicemail: the beep), so it is reported per scenario, not gated.
-        inbound = (row.get("scenarios") or {}).get("inbound")
-        fp95 = inbound.get("first_prompt_p95_ms") if inbound is not None else row.get("first_prompt_p95_ms")
-        if fp95 is None and inbound is not None and not inbound.get("started"):
-            fp95 = 0.0                          # an outbound-only step has no inbound first prompt to judge
-        if fp95 is None:
+        # A row with scenarios but no inbound one (an outbound-only step) has no first prompt to judge; a legacy row
+        # (no scenarios) is all inbound.
+        if row.get("scenarios") is None:
+            judged, fp95 = True, row.get("first_prompt_p95_ms")
+        else:
+            inbound = row["scenarios"].get("inbound")
+            judged, fp95 = inbound is not None, (inbound or {}).get("first_prompt_p95_ms")
+        if not judged:
+            pass
+        elif fp95 is None:
             fails.append("first prompt p95: no data")
         elif _over(fp95, fp_limit, inc):
             fails.append(f"first prompt p95 {fp95:.0f} ms {'>' if inc else '>='} {fp_limit:g} ms")
@@ -398,9 +418,11 @@ def judge(row, pass_no=1, limits=None):
     if cpu is None and "engine-box" in cpus:
         cpu = (cpus.get("call-engine") or {}).get("p95")
     label = "call-engine" if row.get("engine_profile", DEFAULT_ENGINE_PROFILE) == "call-engine" else "engine (" + "+".join(ENGINE_PROFILES["four-service"]["processes"]) + ")"
-    cores = row.get("cores") or os.cpu_count()
-    cpu_limit = engine_cpu_limit(cores)
-    if cpu is None:
+    cores = row.get("cores") or (None if lim.get("explicit_cores") else os.cpu_count())
+    cpu_limit = engine_cpu_limit(cores) if cores else None
+    if not cores:
+        fails.append("engine cores: not given (meta cores or --engine-cores)")
+    elif cpu is None:
         fails.append(f"{label} CPU: no data")
     elif cpu >= cpu_limit:
         fails.append(f"{label} CPU {cpu:.0f}% >= {ENGINE_CPU_BOX_FRACTION:.0%} of {cores} cores ({cpu_limit:.0f}%)")
@@ -429,50 +451,64 @@ def host_dirs(step_dir):
     return [d, *sorted(p for p in (d / "hosts").glob("*") if p.is_dir())]
 
 
+def _summed_series(ps, names):
+    """Per-sample summed %CPU of the named processes present on one host, matched by the sample's time column. A sample
+    time is dropped when one of those processes is missing from it or saw fewer pids than expected (incomplete: it would
+    undercount). [] when nothing complete is left."""
+    present = [n for n in names if ps.get(n)]
+    tot = {}
+    for n in present:
+        s = ps[n]
+        exp = s.get("expected_pids") or 0
+        for t, c, k in zip(s.get("time") or [], s.get("cpu") or [], s.get("npids") or [exp] * len(s.get("time") or [])):
+            v = tot.setdefault(t, [0.0, 0, True])
+            v[0] += c
+            v[1] += 1
+            v[2] = v[2] and k >= exp
+    return [v[0] for v in tot.values() if v[1] == len(present) and v[2]]
+
+
 def app_box_series(ps):
-    """Per-sample summed %CPU of voice-app + decision-engine on one host (samples are matched by their time column);
-    None when the host has no voice-app."""
+    """Per-sample summed %CPU of voice-app + decision-engine on one host (see _summed_series); None when the host has no
+    voice-app."""
     if not ps.get("voice-app"):
         return None
-    tot = {}
-    for name in ("voice-app", "decision-engine"):
-        s = ps.get(name)
-        for t, c in zip((s or {}).get("time") or [], (s or {}).get("cpu") or []):
-            tot[t] = tot.get(t, 0.0) + c
-    return list(tot.values())
+    return _summed_series(ps, ("voice-app", "decision-engine"))
 
 
 def engine_box_series(ps, names):
-    """Per-sample summed %CPU of the engine's processes on one host (matched by the sample's time column); None when the host
-    has none of them."""
+    """Per-sample summed %CPU of the engine's processes on one host (see _summed_series); None when the host has none of
+    them."""
     if not any(ps.get(n) for n in names):
         return None
-    tot = {}
-    for n in names:
-        s = ps.get(n)
-        for t, c in zip((s or {}).get("time") or [], (s or {}).get("cpu") or []):
-            tot[t] = tot.get(t, 0.0) + c
-    return list(tot.values())
+    return _summed_series(ps, names)
 
 
 def load_outbound(step_dir):
-    """outbound.jsonl -> (callId -> scenario, scenario -> number of calls the engine accepted (201))."""
-    by_id, started = {}, {}
+    """outbound.jsonl -> (callId -> scenario, scenario -> number of calls the engine accepted (201),
+    scenario -> {"refused": 429 answers, "errors": any other non-201 answer, 0 = no answer}). Refused and failed attempts are
+    not started calls, but they are counted (judge() fails the step on them)."""
+    by_id, started, rejected = {}, {}, {}
     for line in (_read(Path(step_dir) / "outbound.jsonl") or "").splitlines():
         try:
             rec = json.loads(line)
         except ValueError:
             continue
         sc = rec.get("scenario")
-        if not sc or rec.get("accepted") is False:
+        if not sc:
+            continue
+        if rec.get("accepted") is False:
+            kind = "refused" if rec.get("status") == 429 else "errors"
+            r = rejected.setdefault(sc, {"refused": 0, "errors": 0})
+            r[kind] += 1
             continue
         started[sc] = started.get(sc, 0) + 1
         if rec.get("callId"):
             by_id[rec["callId"]] = sc
-    return by_id, started
+    return by_id, started, rejected
 
 
-def scenario_stats(logs, started_inbound, by_id, started_out):
+def scenario_stats(logs, started_inbound, by_id, started_out, rejected=None):
     """Per scenario: started, logs, calls with the expected reason, pct, first prompt and decision latency. Logs whose
     engineCallId is in by_id belong to that outbound scenario, every other log is inbound. Without any call logs the
     percentage is None (no data), never 0."""
@@ -492,6 +528,8 @@ def scenario_stats(logs, started_inbound, by_id, started_out):
             "pct": (100.0 * reasons.get(want, 0) / n) if (n and logs) else None, "reasons": reasons,
             "first_prompt_p50_ms": percentile(fp, 50), "first_prompt_p95_ms": percentile(fp, 95),
             "decide_p50_ms": percentile(dec, 50), "decide_p95_ms": percentile(dec, 95)}
+        if name != "inbound":
+            out[name].update((rejected or {}).get(name) or {"refused": 0, "errors": 0})
     return out
 
 
@@ -512,10 +550,17 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         # one with all counters at zero. An empty BEFORE scrape (the file exists, so the HTTP request succeeded) is a fresh
         # process that has registered no counters yet (call-engine registers them lazily): a zero baseline, {}.
         # A worker whose scrape file is missing on either side is no data for the whole service.
-        b = [x for h in hosts for x in load_service_samples(h / "metrics", svc, "before")]
-        a = [x for h in hosts for x in load_service_samples(h / "metrics", svc, "after")]
+        # Paired per host: every host that has scrapes of the service needs as many before as after files, or the whole
+        # service is no data (concatenating first would pair one host's before with another host's after).
+        b, a, ok = [], [], True
+        for h in hosts:
+            hb = load_service_samples(h / "metrics", svc, "before")
+            ha = load_service_samples(h / "metrics", svc, "after")
+            ok = ok and len(hb) == len(ha)
+            b += hb
+            a += ha
         before[svc] = b or None
-        after[svc] = a if a and all(a) and len(a) == len(b) else None
+        after[svc] = a if a and all(a) and ok else None
     restarted = [svc for svc in (*eng_procs, "voice-app") if restart_detected(before.get(svc), after.get(svc))]
 
     def dl(svc, name, lazy=False, **lb):
@@ -533,8 +578,10 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         except (OSError, ValueError):
             pass
     reasons, first_prompt, decide = call_log_stats(logs)
-    by_id, started_out = load_outbound(d)
-    scenarios = scenario_stats(logs, started, by_id, started_out)
+    by_id, started_out, rejected = load_outbound(d)
+    for sc in rejected:                          # a scenario whose every attempt was refused still gets its row (pct no data)
+        started_out.setdefault(sc, 0)
+    scenarios = scenario_stats(logs, started, by_id, started_out, rejected)
     booked_pct = (scenarios.get("inbound") or {}).get("pct")
 
     ps, app_series, eng_series = {}, None, None
@@ -574,14 +621,22 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
     n_started = (started or 0) + sum(started_out.values())      # every call that should have produced RTP into the engine
     rtp_in = dl(msvc["rtp_in"], "rtp_packets_in_total", lazy=True)
     cores = engine_cores or meta.get("cores")
+    n_refused = sum(r["refused"] for r in rejected.values())
+    n_errors = sum(r["errors"] for r in rejected.values())
     row = {
-        "cores": cores if cores is not None else os.cpu_count(),
+        "cores": cores,
         "app_cores": app_cores or meta.get("app_cores"),
         "hosts": [h.name if h != d else "." for h in hosts],
         "concurrency": meta.get("concurrency"),
         "rate_cps": meta.get("rate"),
         "calls_started": started,
         "outbound_started": sum(started_out.values()),
+        "outbound_attempts": sum(started_out.values()) + n_refused + n_errors,
+        "outbound_refused": n_refused,
+        "outbound_errors": n_errors,
+        "sipp_generators_expected": meta.get("sipp_generators_expected"),
+        "sipp_generators_reporting": meta.get("sipp_generators_reporting"),
+        "hook_rc": meta.get("hook_rc"),
         "calls_completed": dl("voice-app", "voiceapp_calls_total"),
         "call_logs": len(logs),
         "reasons": reasons,
@@ -683,7 +738,8 @@ def main(argv=None):
                     help="local: today's single-host limits; aws: decision p95 1.5 s, first prompt p95 1 s, app box CPU rule")
     ap.add_argument("--decide-p95-ms", type=float, help="override the speech end -> decision p95 limit")
     ap.add_argument("--first-prompt-p95-ms", type=float, help="override (or enable) the first prompt p95 limit")
-    ap.add_argument("--engine-cores", type=int, help="cores of the call-engine box (default: meta.json cores)")
+    ap.add_argument("--engine-cores", type=int, help="cores of the call-engine box (default: meta.json cores; the local profile "
+                    "falls back to this machine's count, aws fails closed)")
     ap.add_argument("--app-cores", type=int, help="cores of the voice-app box (default: meta.json app_cores)")
     ap.add_argument("--engine-profile", choices=sorted(ENGINE_PROFILES),
                     help="engine process set: call-engine (default, or meta.json engine_profile) or four-service (the old design)")
