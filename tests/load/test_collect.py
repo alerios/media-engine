@@ -931,5 +931,97 @@ class OutboundUas(unittest.TestCase):
             self.assertIn(ph, xml)
 
 
+class FourServiceProfile(unittest.TestCase):
+    """The old design (media-scheduler, media-node, call-api, sip-endpoint) is judged by the same rules as call-engine."""
+    TIMES = [f"10:00:{i:02d}" for i in range(20)]
+
+    def write_step(self, root, per_proc_cpu, meta_profile="four-service", rejects=0, dropped=0, mn_restart=False):
+        d = Path(root) / "step-100"
+        (d / "metrics").mkdir(parents=True)
+        (d / "calls").mkdir()
+        (d / "meta.json").write_text(json.dumps({"concurrency": 100, "rate": 10, "calls_expected": 4, "sipp_rc": 0, "cores": 8,
+                                                 "engine_profile": meta_profile}))
+        m = d / "metrics"
+        (m / "sip-endpoint.before.prom").write_text("sip_rejects_total 2\n")
+        (m / "sip-endpoint.after.prom").write_text(f"sip_rejects_total {2 + rejects}\n")
+        (m / "media-node.before.prom").write_text("rtp_packets_in_total 100\nplayout_dropped_frames_total 0\n")
+        (m / "media-node.after.prom").write_text(f"rtp_packets_in_total {100 + 4 * 300}\nplayout_dropped_frames_total {dropped}\n" if not mn_restart
+                                                 else "rtp_packets_in_total 5\n")
+        for svc in ("media-scheduler", "call-api"):
+            (m / f"{svc}.before.prom").write_text("x_total 1\n")
+            (m / f"{svc}.after.prom").write_text("x_total 2\n")
+        (m / "voice-app.before.prom").write_text('voiceapp_calls_total{reason="booked"} 0\n')
+        (m / "voice-app.after.prom").write_text('voiceapp_calls_total{reason="booked"} 4\n')
+        names = ["media-scheduler", "media-node", "call-api", "sip-endpoint"]
+        (d / "procs.tsv").write_text("".join(f"{n}\t{10 + i}\n" for i, n in enumerate(names)) + "voice-app\t200\n")
+        rows = [(t, 10 + i, per_proc_cpu, 1000, n) for t in self.TIMES for i, n in enumerate(names)]
+        rows += [(t, 200, 50.0, 4000, "voice-app") for t in self.TIMES]
+        (d / "pidstat.txt").write_text(pidstat_lines(rows))
+        for i in range(4):
+            (d / "calls" / f"{i}.json").write_text(json.dumps({"reason": "booked", "first_prompt_ms": 100, "turns": [{"timing": {"speechEndToDecisionMs": 50}}]}))
+        return d
+
+    def test_counters_come_from_the_right_services_and_cpu_is_summed(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 100.0)                       # 4 x 100% = 400% of an 8-core box (limit 560%)
+            r = collect.build_row(d)
+            self.assertEqual(r["engine_profile"], "four-service")
+            self.assertEqual(r["sip_rejects"], 0)               # sip-endpoint
+            self.assertEqual(r["playout_dropped"], 0)           # media-node
+            self.assertEqual(r["rtp_in_per_call"], 300.0)       # media-node, 4 calls
+            self.assertEqual(r["cpu"]["engine-box"]["p95"], 400.0)
+            self.assertEqual(r["cpu"]["media-node"]["p95"], 100.0)
+            self.assertEqual(r["fail_reasons"], [])
+            self.assertTrue(r["pass"])
+            self.assertIn("media-node CPU% p95 / RSS MB", collect.render_markdown([r]))
+            self.assertNotIn("call-engine CPU% p95", collect.render_markdown([r]))
+
+    def test_sum_of_the_four_processes_is_judged_against_the_box(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 140.0)                       # 560% = exactly 70% of 8 cores: fails (strictly below)
+            r = collect.build_row(d)
+            self.assertFalse(r["pass"])
+            self.assertEqual(len(r["fail_reasons"]), 1)
+            self.assertTrue(r["fail_reasons"][0].startswith("engine (media-scheduler+media-node+call-api+sip-endpoint) CPU 560%"), r["fail_reasons"])
+        with tempfile.TemporaryDirectory() as t:
+            self.assertTrue(collect.build_row(self.write_step(t, 139.0))["pass"])
+
+    def test_rejects_drops_and_restarts(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = collect.build_row(self.write_step(t, 10.0, rejects=3, dropped=2))
+            self.assertEqual((r["sip_rejects"], r["playout_dropped"]), (3, 2))
+            self.assertEqual(len(r["fail_reasons"]), 2)
+        with tempfile.TemporaryDirectory() as t:
+            r = collect.build_row(self.write_step(t, 10.0, mn_restart=True))
+            self.assertEqual(r["restarted"], ["media-node"])
+            self.assertFalse(r["pass"])
+
+    def test_a_missing_process_is_no_data_not_zero(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 10.0)
+            (d / "procs.tsv").write_text("voice-app\t200\n")
+            r = collect.build_row(d)
+            self.assertIsNone(r["cpu"]["engine-box"]["p95"])
+            self.assertIn("engine (media-scheduler+media-node+call-api+sip-endpoint) CPU: no data", r["fail_reasons"])
+
+    def test_profile_selection(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 10.0, meta_profile=None)     # no meta key: the call-engine default, so the old files are no data
+            self.assertEqual(collect.build_row(d)["engine_profile"], "call-engine")
+            self.assertFalse(collect.build_row(d)["pass"])
+            self.assertEqual(collect.build_row(d, engine_profile="four-service")["engine_profile"], "four-service")
+            self.assertTrue(collect.build_row(d, engine_profile="four-service")["pass"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(collect.main(["--engine-profile", "four-service", "--no-write", t]), 0)
+            with self.assertRaises(ValueError):
+                collect.build_row(d, engine_profile="nope")
+
+    def test_call_engine_profile_unchanged_by_engine_box_series(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = EndToEnd().write_step(t, 5, ["booked"] * 3)
+            r = collect.build_row(d)
+            self.assertEqual(r["cpu"]["engine-box"], {**r["cpu"]["call-engine"], "rss_mb": None})
+
+
 if __name__ == "__main__":
     unittest.main()

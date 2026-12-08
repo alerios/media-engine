@@ -2,7 +2,7 @@
 """Turn load-ladder step directories (written by load_ladder.sh) into one row per step, judge each step
 against the plan's pass criteria and emit a markdown table and JSON. Standard library only.
 
-    python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-cores N] [--app-cores N]
+    python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-profile call-engine|four-service] [--engine-cores N] [--app-cores N]
                                      [--decide-p95-ms X] [--first-prompt-p95-ms X] [--no-write] <results_dir>
 
 Exit code 0 when every step passes, 1 when any step fails (or has missing data), 2 on usage errors.
@@ -59,6 +59,29 @@ EXPECTED_REASONS = {"inbound": "booked", "person": "booked", "voicemail": "voice
 
 SERVICES = ("call-engine",)
 PROCESSES = ("call-engine", "voice-app", "decision-engine")
+
+# Engine process profiles: which processes make up "the engine box" and which service exposes which judged counter.
+#   call-engine   the current design, one process (SIP + RTP + bridge + VAD), everything on :9001.
+#   four-service  the old design (media-scheduler, media-node, call-api, sip-endpoint, one container each, health ports 9001-9004
+#                 in that order; commit 8d914b4 of the local history). Its counters live in two services: sip_rejects_total on
+#                 sip-endpoint, rtp_packets_in_total and playout_dropped_frames_total on media-node; it has no engine VAD, so the
+#                 VAD counters are absent (= 0). The engine CPU rule applies to the SUM of the four processes per sample, so old
+#                 and new steps are judged by the same rule ("% of the box"). Select with --engine-profile or meta.json
+#                 "engine_profile".
+ENGINE_PROFILES = {
+    "call-engine": {"processes": ("call-engine",),
+                    "metric_svc": {"sip_rejects": "call-engine", "rtp_in": "call-engine", "playout_dropped": "call-engine", "vad": "call-engine"}},
+    "four-service": {"processes": ("media-scheduler", "media-node", "call-api", "sip-endpoint"),
+                     "metric_svc": {"sip_rejects": "sip-endpoint", "rtp_in": "media-node", "playout_dropped": "media-node", "vad": "media-node"}},
+}
+DEFAULT_ENGINE_PROFILE = "call-engine"
+
+
+def engine_profile_name(name):
+    name = name or DEFAULT_ENGINE_PROFILE
+    if name not in ENGINE_PROFILES:
+        raise ValueError(f"unknown engine profile {name!r} (use {', '.join(sorted(ENGINE_PROFILES))})")
+    return name
 
 
 def percentile(values, q):
@@ -365,13 +388,17 @@ def judge(row, pass_no=1, limits=None):
             fails.append("first prompt p95: no data")
         elif _over(fp95, fp_limit, inc):
             fails.append(f"first prompt p95 {fp95:.0f} ms {'>' if inc else '>='} {fp_limit:g} ms")
-    cpu = ((row.get("cpu") or {}).get("call-engine") or {}).get("p95")
+    cpus = row.get("cpu") or {}
+    cpu = (cpus.get("engine-box") or cpus.get("call-engine") or {}).get("p95")
+    if cpu is None and "engine-box" in cpus:
+        cpu = (cpus.get("call-engine") or {}).get("p95")
+    label = "call-engine" if row.get("engine_profile", DEFAULT_ENGINE_PROFILE) == "call-engine" else "engine (" + "+".join(ENGINE_PROFILES["four-service"]["processes"]) + ")"
     cores = row.get("cores") or os.cpu_count()
     cpu_limit = engine_cpu_limit(cores)
     if cpu is None:
-        fails.append("call-engine CPU: no data")
+        fails.append(f"{label} CPU: no data")
     elif cpu >= cpu_limit:
-        fails.append(f"call-engine CPU {cpu:.0f}% >= {ENGINE_CPU_BOX_FRACTION:.0%} of {cores} cores ({cpu_limit:.0f}%)")
+        fails.append(f"{label} CPU {cpu:.0f}% >= {ENGINE_CPU_BOX_FRACTION:.0%} of {cores} cores ({cpu_limit:.0f}%)")
     if lim.get("app_cpu"):
         acores = row.get("app_cores")
         acpu = ((row.get("cpu") or {}).get("app-box") or {}).get("p95")
@@ -405,6 +432,19 @@ def app_box_series(ps):
     tot = {}
     for name in ("voice-app", "decision-engine"):
         s = ps.get(name)
+        for t, c in zip((s or {}).get("time") or [], (s or {}).get("cpu") or []):
+            tot[t] = tot.get(t, 0.0) + c
+    return list(tot.values())
+
+
+def engine_box_series(ps, names):
+    """Per-sample summed %CPU of the engine's processes on one host (matched by the sample's time column); None when the host
+    has none of them."""
+    if not any(ps.get(n) for n in names):
+        return None
+    tot = {}
+    for n in names:
+        s = ps.get(n)
         for t, c in zip((s or {}).get("time") or [], (s or {}).get("cpu") or []):
             tot[t] = tot.get(t, 0.0) + c
     return list(tot.values())
@@ -450,15 +490,19 @@ def scenario_stats(logs, started_inbound, by_id, started_out):
     return out
 
 
-def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=None):
+def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=None, engine_profile=None):
     d = Path(step_dir)
     hosts = host_dirs(d)
     meta = json.loads(_read(d / "meta.json") or "{}")
+    prof_name = engine_profile_name(engine_profile or meta.get("engine_profile"))
+    prof = ENGINE_PROFILES[prof_name]
+    eng_procs = prof["processes"]
+    msvc = prof["metric_svc"]
     started = meta.get("sipp_calls_created")
     if started is None:
         started = meta.get("calls_expected")
     before, after = {}, {}
-    for svc in (*SERVICES, "voice-app"):
+    for svc in (*eng_procs, "voice-app"):
         # Per-worker lists, hosts in name order. An empty or sample-less AFTER scrape is a failed scrape (None), never a good
         # one with all counters at zero. An empty BEFORE scrape (the file exists, so the HTTP request succeeded) is a fresh
         # process that has registered no counters yet (call-engine registers them lazily): a zero baseline, {}.
@@ -467,7 +511,7 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         a = [x for h in hosts for x in load_service_samples(h / "metrics", svc, "after")]
         before[svc] = b or None
         after[svc] = a if a and all(a) and len(a) == len(b) else None
-    restarted = [svc for svc in (*SERVICES, "voice-app") if restart_detected(before.get(svc), after.get(svc))]
+    restarted = [svc for svc in (*eng_procs, "voice-app") if restart_detected(before.get(svc), after.get(svc))]
 
     def dl(svc, name, lazy=False, **lb):
         """Delta of a counter. `lazy` counters are only registered by the engine on their first increment, so a
@@ -488,7 +532,7 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
     scenarios = scenario_stats(logs, started, by_id, started_out)
     booked_pct = (scenarios.get("inbound") or {}).get("pct")
 
-    ps, app_series = {}, None
+    ps, app_series, eng_series = {}, None, None
     for h in hosts:
         pid_names = {}
         for line in (_read(h / "procs.tsv") or "").splitlines():
@@ -499,16 +543,21 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         for name, smp in hp.items():       # the same name on several hosts: keep the busiest one
             if name not in ps or (percentile(smp["cpu"], 95) or 0) > (percentile(ps[name]["cpu"], 95) or 0):
                 ps[name] = smp
+        eser = engine_box_series(hp, eng_procs)
+        if eser and (eng_series is None or (percentile(eser, 95) or 0) > (percentile(eng_series, 95) or 0)):
+            eng_series = eser
         ser = app_box_series(hp)
         if ser and (app_series is None or (percentile(ser, 95) or 0) > (percentile(app_series, 95) or 0)):
             app_series = ser
     cpu = {}
-    for name in PROCESSES:
+    for name in (*eng_procs, "voice-app", "decision-engine"):
         s = ps.get(name)
         cpu[name] = {
             "mean": sum(s["cpu"]) / len(s["cpu"]), "p95": percentile(s["cpu"], 95), "max": max(s["cpu"]),
             "rss_mb": max(s["rss_kb"]) / 1024.0,
         } if s and s["cpu"] else {"mean": None, "p95": None, "max": None, "rss_mb": None}
+    cpu["engine-box"] = {"mean": sum(eng_series) / len(eng_series), "p95": percentile(eng_series, 95), "max": max(eng_series),
+                         "rss_mb": None} if eng_series else {"mean": None, "p95": None, "max": None, "rss_mb": None}
     cpu["app-box"] = {"mean": sum(app_series) / len(app_series), "p95": percentile(app_series, 95), "max": max(app_series),
                       "rss_mb": None} if app_series else {"mean": None, "p95": None, "max": None, "rss_mb": None}
 
@@ -518,7 +567,7 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
     conc = meta.get("concurrency")
     per_core = (conc / (held_cpu / 100.0)) if (conc and held_cpu) else None
     n_started = (started or 0) + sum(started_out.values())      # every call that should have produced RTP into the engine
-    rtp_in = dl("call-engine", "rtp_packets_in_total", lazy=True)
+    rtp_in = dl(msvc["rtp_in"], "rtp_packets_in_total", lazy=True)
     cores = engine_cores or meta.get("cores")
     row = {
         "cores": cores if cores is not None else os.cpu_count(),
@@ -534,10 +583,11 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         "scenarios": scenarios,
         "booked_pct": booked_pct,
         "sipp_rc": meta.get("sipp_rc"),
-        "sip_rejects": dl("call-engine", "sip_rejects_total", lazy=True),
-        "playout_dropped": dl("call-engine", "playout_dropped_frames_total", lazy=True),
+        "engine_profile": prof_name,
+        "sip_rejects": dl(msvc["sip_rejects"], "sip_rejects_total", lazy=True),
+        "playout_dropped": dl(msvc["playout_dropped"], "playout_dropped_frames_total", lazy=True),
         "rtp_in_per_call": (rtp_in / n_started) if (rtp_in is not None and n_started) else None,
-        **{key: dl("call-engine", metric, lazy=True) for key, metric in VAD_ZERO_COUNTERS},
+        **{key: dl(msvc["vad"], metric, lazy=True) for key, metric in VAD_ZERO_COUNTERS},
         "frames_late": dl("voice-app", "voiceapp_media_frames_late_total"),
         "first_prompt_p50_ms": percentile(first_prompt, 50),
         "first_prompt_p95_ms": percentile(first_prompt, 95),
@@ -575,9 +625,10 @@ def _expected_cell(r):
 def render_markdown(rows, pass_no=1, limits=None):
     lim = limits or resolve_limits(pass_no)
     cores = next((r.get("cores") for r in rows if r.get("cores")), None) or os.cpu_count()
+    procs = (*ENGINE_PROFILES[engine_profile_name(rows[0].get("engine_profile") if rows else None)]["processes"], "voice-app", "decision-engine")
     head = ["N", "started", "completed", "expected outcome %", "SIP rejects", "playout dropped", "VAD chunks skipped",
             "first prompt p50/p95 ms",
-            "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in PROCESSES] \
+            "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in procs] + ["engine box CPU% p95"] \
         + ["app box CPU% p95", "voice-app workers", "calls / voice-app core", "incomplete CPU samples", "result"]
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
@@ -586,7 +637,8 @@ def render_markdown(rows, pass_no=1, limits=None):
                  _f(r["sip_rejects"]), _f(r["playout_dropped"]), _f(r.get("vad_chunks_skipped", 0)),
                  f'{_f(r["first_prompt_p50_ms"])} / {_f(r["first_prompt_p95_ms"])}',
                  f'{_f(r["decide_p50_ms"])} / {_f(r["decide_p95_ms"])}']
-        cells += [f'{_f(r["cpu"][p]["p95"])} / {_f(r["cpu"][p]["rss_mb"])}' for p in PROCESSES]
+        cells += [f'{_f(r["cpu"][p]["p95"])} / {_f(r["cpu"][p]["rss_mb"])}' for p in procs]
+        cells += [_f(((r["cpu"].get("engine-box")) or {}).get("p95"))]
         cells += [_f(((r["cpu"].get("app-box")) or {}).get("p95")), _f(r.get("voiceapp_workers")),
                   _f(r.get("calls_per_voiceapp_core"), "{:.1f}"), _f(r.get("cpu_samples_incomplete"))]
         cells.append("PASS" if r["pass"] else "FAIL: " + "; ".join(r["fail_reasons"]))
@@ -628,6 +680,8 @@ def main(argv=None):
     ap.add_argument("--first-prompt-p95-ms", type=float, help="override (or enable) the first prompt p95 limit")
     ap.add_argument("--engine-cores", type=int, help="cores of the call-engine box (default: meta.json cores)")
     ap.add_argument("--app-cores", type=int, help="cores of the voice-app box (default: meta.json app_cores)")
+    ap.add_argument("--engine-profile", choices=sorted(ENGINE_PROFILES),
+                    help="engine process set: call-engine (default, or meta.json engine_profile) or four-service (the old design)")
     ap.add_argument("--no-write", action="store_true", help="print only; do not write summary.{md,json}")
     args = ap.parse_args(argv)
     dirs = step_dirs(args.results_dir)
@@ -635,7 +689,7 @@ def main(argv=None):
         print(f"no step-* directories in {args.results_dir}", file=sys.stderr)
         return 2
     lim = resolve_limits(args.pass_no, args.profile, args.decide_p95_ms, args.first_prompt_p95_ms)
-    rows = [build_row(d, args.pass_no, lim, args.engine_cores, args.app_cores) for d in dirs]
+    rows = [build_row(d, args.pass_no, lim, args.engine_cores, args.app_cores, args.engine_profile) for d in dirs]
     md = render_markdown(rows, args.pass_no, lim)
     sys.stdout.write(md)
     if not args.no_write:
