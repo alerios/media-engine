@@ -483,6 +483,193 @@ class PerWorker(unittest.TestCase):
             self.assertIsNone(collect.build_row(d)["calls_completed"])
 
 
+class AwsProfile(unittest.TestCase):
+    def aws_row(self):
+        r = good_row()
+        r.update({"first_prompt_p95_ms": 500.0, "app_cores": 96, "cores": 32,
+                  "cpu": {"call-engine": {"p95": 100.0}, "app-box": {"p95": 100.0}}})
+        return r
+
+    def test_profiles_keep_local_values(self):
+        loc = collect.resolve_limits(1)
+        self.assertEqual((loc["decide_p95_ms"], loc["first_prompt_p95_ms"], loc["app_cpu"]), (800.0, None, False))
+        self.assertEqual(collect.resolve_limits(2)["decide_p95_ms"], 1500.0)
+        aws = collect.resolve_limits(1, "aws")
+        self.assertEqual((aws["decide_p95_ms"], aws["first_prompt_p95_ms"], aws["app_cpu"]), (1500.0, 1000.0, True))
+        self.assertEqual(collect.resolve_limits(1, "aws", 900.0, 400.0)["first_prompt_p95_ms"], 400.0)
+
+    def test_local_ignores_first_prompt_and_app_cpu(self):
+        r = self.aws_row()
+        r["first_prompt_p95_ms"], r["cpu"]["app-box"]["p95"] = 99999.0, 99999.0
+        self.assertTrue(collect.judge(r)[0])
+
+    def test_aws_boundaries_are_inclusive(self):
+        lim = collect.resolve_limits(1, "aws")
+        r = self.aws_row()
+        r["decide_p95_ms"], r["first_prompt_p95_ms"] = 1500.0, 1000.0
+        r["cpu"]["app-box"]["p95"] = 0.8 * 100 * 96
+        self.assertEqual(collect.judge(r, 1, lim), (True, []))
+        r["decide_p95_ms"] = 1500.5
+        self.assertEqual(collect.judge(r, 1, lim)[1], ["decision p95 1500 ms > 1500 ms"])
+        r = self.aws_row()
+        r["first_prompt_p95_ms"] = 1001.0
+        self.assertEqual(collect.judge(r, 1, lim)[1], ["first prompt p95 1001 ms > 1000 ms"])
+
+    def test_engine_cpu_is_percent_of_box(self):
+        lim = collect.resolve_limits(1, "aws")
+        r = self.aws_row()
+        r["cpu"]["call-engine"]["p95"] = 0.70 * 100 * 32 - 1       # 32-core box
+        self.assertTrue(collect.judge(r, 1, lim)[0])
+        r["cpu"]["call-engine"]["p95"] = 0.70 * 100 * 32
+        self.assertFalse(collect.judge(r, 1, lim)[0])
+
+    def test_app_box_cpu_rule(self):
+        lim = collect.resolve_limits(1, "aws")
+        r = self.aws_row()
+        r["cpu"]["app-box"]["p95"] = 0.8 * 100 * 96 + 1
+        ok, why = collect.judge(r, 1, lim)
+        self.assertFalse(ok)
+        self.assertTrue(why[0].startswith("app box CPU 7681% > 80% of 96 cores"), why)
+        r["app_cores"] = None
+        self.assertEqual(collect.judge(r, 1, lim)[1], ["app box cores: not given (meta app_cores or --app-cores)"])
+        r = self.aws_row()
+        r["cpu"]["app-box"]["p95"] = None
+        self.assertEqual(collect.judge(r, 1, lim)[1], ["app box CPU: no data"])
+
+    def test_first_prompt_missing_fails_closed_only_when_limited(self):
+        r = self.aws_row()
+        r["first_prompt_p95_ms"] = None
+        self.assertTrue(collect.judge(r)[0])
+        self.assertEqual(collect.judge(r, 1, collect.resolve_limits(1, "aws"))[1], ["first prompt p95: no data"])
+
+
+class Scenarios(unittest.TestCase):
+    """Outbound steps: call logs are tied to a scenario through engineCallId <-> outbound.jsonl callId."""
+
+    def write(self, root, inbound, outbound, *, hosts=False, app_cores=None, cores=32):
+        """inbound: list of reasons; outbound: list of (scenario, reason) -> one 201 line and one call log each."""
+        d = Path(root) / "step-100"
+        (d / "calls").mkdir(parents=True)
+        meta = {"concurrency": 100, "rate": 10, "calls_expected": len(inbound), "cores": cores, "sipp_rc": 0}
+        if app_cores:
+            meta["app_cores"] = app_cores
+        (d / "meta.json").write_text(json.dumps(meta))
+        eng, app = (d / "hosts" / "engine", d / "hosts" / "app") if hosts else (d, d)
+        for h in {eng, app}:
+            (h / "metrics").mkdir(parents=True, exist_ok=True)
+        n = len(inbound) + len(outbound)
+        (eng / "metrics" / "call-engine.before.prom").write_text("rtp_packets_in_total 0\n")
+        (eng / "metrics" / "call-engine.after.prom").write_text(f"sip_rejects_total 0\nplayout_dropped_frames_total 0\nrtp_packets_in_total {300 * n}\n")
+        (app / "metrics" / "voice-app.before.prom").write_text("voiceapp_calls_total 0\n")
+        (app / "metrics" / "voice-app.after.prom").write_text(f"voiceapp_calls_total {n}\n")
+        (eng / "procs.tsv").write_text("call-engine\t100\n")
+        (app / "procs.tsv").write_text(("" if app is eng else "") + "voice-app\t200\ndecision-engine\t300\n" if app is not eng else "call-engine\t100\nvoice-app\t200\ndecision-engine\t300\n")
+        times = ["10:00:01", "10:00:02", "10:00:03"]
+        ps_eng = [(t, 100, 500, 1000, "call-engine") for t in times]
+        ps_app = [(t, 200, 3000, 2000, "voice-app") for t in times] + [(t, 300, 600, 1000, "decision-engine") for t in times]
+        (eng / "pidstat.txt").write_text(pidstat_lines(ps_eng + (ps_app if app is eng else [])))
+        if app is not eng:
+            (app / "pidstat.txt").write_text(pidstat_lines(ps_app))
+        i = 0
+        for r in inbound:
+            (d / "calls" / f"{i}.json").write_text(json.dumps({"reason": r, "first_prompt_ms": 400, "turns": [{"timing": {"speechEndToDecisionMs": 300}}]}))
+            i += 1
+        lines = []
+        for k, (sc, r) in enumerate(outbound):
+            lines.append(json.dumps({"callId": f"c{k}", "scenario": sc, "accepted": True}))
+            (d / "calls" / f"{i}.json").write_text(json.dumps({"reason": r, "engineCallId": f"c{k}", "first_prompt_ms": 600,
+                                                                  "turns": [{"timing": {"speechEndToDecisionMs": 500}}]}))
+            i += 1
+        lines.append(json.dumps({"scenario": "person", "accepted": False, "status": 429}))   # refused: not a started call
+        (d / "outbound.jsonl").write_text("\n".join(lines) + "\n")
+        return d
+
+    def test_expected_reason_map(self):
+        self.assertEqual(collect.EXPECTED_REASONS, {"inbound": "booked", "person": "booked", "voicemail": "voicemail_left",
+                                                    "voicemail-after-ringtone": "voicemail_left", "screener": "screened"})
+
+    def test_mixed_step_passes_per_scenario(self):
+        out = [("person", "booked")] * 3 + [("voicemail", "voicemail_left")] * 2 + [("voicemail-after-ringtone", "voicemail_left"), ("screener", "screened")]
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 10, out)
+            row = collect.build_row(d, 1, collect.resolve_limits(1, "aws"), app_cores=96)
+        self.assertEqual(row["fail_reasons"], [])
+        sc = row["scenarios"]
+        self.assertEqual(sc["inbound"]["started"], 10)
+        self.assertEqual(sc["person"]["started"], 3)
+        self.assertEqual(sc["screener"]["pct"], 100.0)
+        self.assertEqual(row["rtp_in_per_call"], 300.0)
+        self.assertEqual(sc["voicemail"]["first_prompt_p95_ms"], 600.0)
+        self.assertEqual(row["cpu"]["app-box"]["p95"], 3600.0)
+
+    def test_one_scenario_below_99_fails_even_if_overall_is_high(self):
+        out = [("person", "booked")] * 99 + [("voicemail", "voicemail_left"), ("voicemail", "unknown_answer")]
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 100, out)
+            row = collect.build_row(d)
+        self.assertFalse(row["pass"])
+        self.assertEqual([w for w in row["fail_reasons"] if "%" in w], ["voicemail voicemail_left 50.0% < 99%"])
+        self.assertEqual(row["scenarios"]["inbound"]["pct"], 100.0)
+
+    def test_wrong_reason_for_scenario_does_not_count(self):
+        # screener ending `booked` is not the expected `screened`
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, [], [("screener", "booked")])
+            row = collect.build_row(d)
+        self.assertEqual(row["scenarios"]["screener"]["pct"], 0.0)
+        self.assertNotIn("inbound", row["scenarios"])
+        self.assertIn("screener screened 0.0% < 99%", row["fail_reasons"])
+
+    def test_inbound_only_step_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 3, [])
+            (d / "outbound.jsonl").unlink()
+            row = collect.build_row(d)
+        self.assertEqual(list(row["scenarios"]), ["inbound"])
+        self.assertEqual(row["booked_pct"], 100.0)
+
+    def test_no_logs_at_all_is_no_data(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, [], [])
+            row = collect.build_row(d)
+        self.assertIn("booked%: no data", row["fail_reasons"])
+
+    def test_two_hosts_and_cli_flags(self):
+        out = [("person", "booked")] * 2
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 2, out, hosts=True)
+            row = collect.build_row(d, 1, collect.resolve_limits(1, "aws"), app_cores=96)
+            self.assertEqual(row["hosts"], [".", "app", "engine"])
+            self.assertEqual(row["cpu"]["call-engine"]["p95"], 500.0)
+            self.assertEqual(row["cpu"]["voice-app"]["p95"], 3000.0)
+            self.assertEqual(row["cpu"]["app-box"]["p95"], 3600.0)
+            self.assertEqual(row["calls_completed"], 4)
+            self.assertEqual(row["rtp_in_per_call"], 300.0)
+            self.assertEqual(row["fail_reasons"], [])
+            # CLI: aws profile without --app-cores fails closed; with it passes; --engine-cores 8 makes 500% >= 70% of 4 cores
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(collect.main(["--profile", "aws", "--no-write", t]), 1)
+                self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--no-write", t]), 0)
+                self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--engine-cores", "4", "--no-write", t]), 1)
+                self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--first-prompt-p95-ms", "500", "--no-write", t]), 1)
+
+    def test_one_host_missing_worker_scrape_is_no_data(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"], [("person", "booked")], hosts=True)
+            (d / "hosts" / "app" / "metrics" / "voice-app.after.prom").unlink()
+            row = collect.build_row(d)
+        self.assertIsNone(row["calls_completed"])
+
+    def test_markdown_lists_scenarios(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"], [("person", "booked")])
+            row = collect.build_row(d)
+        md = collect.render_markdown([row], 1, collect.resolve_limits(1, "aws"))
+        self.assertIn("inbound 100.0; person 100.0", md)
+        self.assertIn("Per scenario:", md)
+        self.assertIn("first prompt p95 <= 1000 ms", md)
+
+
 LIB = Path(__file__).resolve().parent / "sipp_ssh.sh"
 HOSTILE = "a b;rm -rf x"
 
