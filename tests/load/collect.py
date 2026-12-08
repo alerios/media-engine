@@ -15,7 +15,9 @@ process name seen on several hosts is taken from the host with the highest p95 (
 Outbound steps: step-<N>/outbound.jsonl (one line per placed call: {"callId", "scenario"}, written by outbound_driver.py)
 ties voice-app call logs (their `engineCallId`) to a scenario; logs without a match are `inbound`. Each scenario has an
 expected end reason (EXPECTED_REASONS) and must reach MIN_EXPECTED_PCT of its started calls.
-meta.json may carry cores (engine box), app_cores (voice-app + Decision Engine box), held_start_s / held_end_s / pidstat_interval_s: the held phase (see held_mean_cpu).
+meta.json may carry cores (engine box), app_cores (voice-app + Decision Engine box), held_start_s / held_end_s / pidstat_interval_s: the held phase (see held_mean_cpu),
+sipp_generators_expected / sipp_generators_reporting (several load generators: a mismatch fails the step) and hook_rc
+({hook: exit code} of load_ladder.sh's step hooks: non-zero fails the step).
 """
 from __future__ import annotations
 
