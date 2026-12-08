@@ -1,5 +1,8 @@
 """Unit tests for collect.py with tiny synthetic data. Run: python3 -I -m unittest discover -s tests/load -t tests/load"""
 import contextlib
+import http.server
+import threading
+import time
 import io
 import json
 import subprocess
@@ -13,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import collect  # noqa: E402
+import outbound_driver  # noqa: E402
 
 PROM = """# HELP voiceapp_calls_total x
 # TYPE voiceapp_calls_total counter
@@ -668,6 +672,131 @@ class Scenarios(unittest.TestCase):
         self.assertIn("inbound 100.0; person 100.0", md)
         self.assertIn("Per scenario:", md)
         self.assertIn("first prompt p95 <= 1000 ms", md)
+
+
+class FakeCallsApi:
+    """Tiny Calls API: POST /v1/calls -> 201, a call lives `life` s then turns `completed`; GET /v1/calls lists them."""
+
+    def __init__(self, life=0.4, cap=None, status=201):
+        self.life, self.cap, self.status = life, cap, status
+        self.calls, self.auth, self.bodies, self.peak = {}, set(), [], 0
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, obj):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                outer.auth.add(self.headers.get("Authorization"))
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.bodies.append(body)
+                active = sum(1 for t in outer.calls.values() if time.monotonic() - t < outer.life)
+                if outer.status != 201:
+                    return self.reply(outer.status, {"error": "x"})
+                if outer.cap is not None and active >= outer.cap:
+                    return self.reply(429, {"error": "too_many_calls"})
+                cid = f"call-{len(outer.calls)}"
+                outer.calls[cid] = time.monotonic()
+                outer.peak = max(outer.peak, active + 1)
+                self.reply(201, {"callId": cid, "state": "dialing"})
+
+            def do_GET(self):
+                now = time.monotonic()
+                self.reply(200, [{"callId": c, "state": "dialing" if now - t < outer.life else "completed"}
+                                 for c, t in outer.calls.items()])
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class OutboundDriver(unittest.TestCase):
+    TOKEN = "s3cr3t-token-value"
+
+    def targets(self, t, lines=None):
+        p = Path(t) / "targets.txt"
+        p.write_text("\n".join(lines or ["person sip:callee@10.0.0.1:15200", "voicemail sip:callee@10.0.0.1:15201",
+                                       "# comment", "screener sip:callee@10.0.0.2:15203"]) + "\n")
+        return str(p)
+
+    def run_main(self, api, t, *extra):
+        out = Path(t) / "outbound.jsonl"
+        env = {"CALLS_API_TOKEN": self.TOKEN}
+        buf, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            rc = outbound_driver.main(["--targets", self.targets(t), "--api", api.url, "--out", str(out), *extra])
+        return rc, buf.getvalue(), err.getvalue(), [json.loads(x) for x in out.read_text().splitlines()]
+
+    def test_keeps_c_up_rotates_targets_and_hides_token(self):
+        api = FakeCallsApi(life=0.4)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                rc, stdout, stderr, recs = self.run_main(api, t, "--calls", "3", "--rate", "100", "--total", "9", "--duration", "20")
+        finally:
+            api.close()
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(len(recs), 9)
+        self.assertTrue(all(r["accepted"] and r["callId"] for r in recs))
+        self.assertEqual([r["scenario"] for r in recs[:4]], ["person", "voicemail", "screener", "person"])
+        self.assertEqual(recs[0]["to"], "sip:callee@10.0.0.1:15200")
+        self.assertLessEqual(api.peak, 3)
+        self.assertEqual(api.bodies[0], {"to": "sip:callee@10.0.0.1:15200", "app": "outbound", "timeoutSecs": 30})
+        self.assertEqual(api.auth, {f"Bearer {self.TOKEN}"})
+        self.assertEqual(json.loads(stdout)["accepted"], 9)
+        self.assertNotIn(self.TOKEN, stdout + stderr + json.dumps(recs))
+
+    def test_rate_cap(self):
+        api = FakeCallsApi(life=0.05)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                t0 = time.monotonic()
+                rc, _, _, recs = self.run_main(api, t, "--calls", "50", "--rate", "10", "--total", "6", "--duration", "20")
+                took = time.monotonic() - t0
+        finally:
+            api.close()
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(took, 0.45)        # 6 calls at 10/s with burst 1: first at 0, the 6th at 0.5 s
+        self.assertLess(took, 5)
+
+    def test_429_is_refused_not_started(self):
+        api = FakeCallsApi(life=0.6, cap=2)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                rc, stdout, _, recs = self.run_main(api, t, "--calls", "5", "--rate", "100", "--total", "4", "--duration", "20")
+        finally:
+            api.close()
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(stdout)["accepted"], 4)
+        self.assertGreaterEqual(json.loads(stdout)["refused_429"], 1)
+        self.assertTrue(any(r["status"] == 429 and not r["accepted"] and r["callId"] is None for r in recs))
+
+    def test_unexpected_status_fails(self):
+        api = FakeCallsApi(status=401)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                rc, stdout, _, _ = self.run_main(api, t, "--calls", "1", "--rate", "5", "--duration", "0.5", "--drain-secs", "0")
+        finally:
+            api.close()
+        self.assertEqual(rc, 1)
+
+    def test_usage_errors(self):
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stderr(io.StringIO()):
+            with unittest.mock.patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(outbound_driver.main(["--targets", self.targets(t), "--calls", "1", "--rate", "1"]), 2)   # no token
+            with unittest.mock.patch.dict(os.environ, {"CALLS_API_TOKEN": "x"}):
+                self.assertEqual(outbound_driver.main(["--targets", self.targets(t, ["bogus sip:a@b"]), "--calls", "1", "--rate", "1"]), 2)
+                self.assertEqual(outbound_driver.main(["--targets", self.targets(t), "--calls", "0", "--rate", "1"]), 2)
 
 
 LIB = Path(__file__).resolve().parent / "sipp_ssh.sh"
