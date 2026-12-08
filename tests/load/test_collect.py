@@ -1152,8 +1152,29 @@ class OutboundUas(unittest.TestCase):
         self.assertIn(r"/srv/x\ y/tests/sipp", cmds[0])
         self.assertIn("-i h1 -mi h1", cmds[0])
 
+    def test_pad_secs_pads_pcaps_and_raises_bye_wait(self):
+        env = {"UAS_HOSTS": "h1", "UAS_REMOTE_DIR": "/srv/x", "UAS_PAD_SECS": "240"}
+        r = self.run_script("start", "--echo", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmds = [x for x in r.stdout.splitlines() if x.startswith("REMOTE ")]
+        self.assertEqual(len(cmds), 8)                                   # one pad + one start per clip
+        self.assertIn("pad_pcap.py tests/sipp/pcap/amd_person_yes_pcmu.pcap tests/sipp/pcap/.padded/amd_person_yes_pcmu_pad240.pcap 240", cmds[0])
+        import base64
+        xml = base64.b64decode(cmds[1].split("printf %s ")[1].split(" ")[0]).decode("latin-1")
+        self.assertIn("/srv/x/tests/sipp/pcap/.padded/amd_person_yes_pcmu_pad240.pcap", xml)
+        self.assertIn('timeout="300000"', xml)                           # (240 + 60) s
+        r = self.run_script("start", "--echo", env=dict(env, UAS_BYE_WAIT_MS="500000"))
+        self.assertIn(b"500000", base64.b64decode([x for x in r.stdout.splitlines() if x.startswith("REMOTE ")][1].split("printf %s ")[1].split(" ")[0]))
+
+    def test_default_pad_is_unchanged(self):
+        r = self.run_script("start", "--echo", env={"UAS_HOSTS": "h1"})
+        self.assertNotIn("pad_pcap", r.stdout)
+        self.assertEqual(len([x for x in r.stdout.splitlines() if x.startswith("REMOTE ")]), 4)
+
     def test_bad_usage(self):
         self.assertEqual(self.run_script("nope").returncode, 2)
+        self.assertEqual(self.run_script("targets", env={"UAS_PAD_SECS": "-1"}).returncode, 2)
+        self.assertEqual(self.run_script("targets", env={"UAS_PAD_SECS": ""}).returncode, 0)
         self.assertEqual(self.run_script("targets", env={"UAS_BASE_PORT": "x"}).returncode, 2)
 
     def test_pcaps_exist_for_every_clip(self):
