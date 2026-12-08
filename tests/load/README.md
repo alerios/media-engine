@@ -14,6 +14,8 @@ Generic tooling; nothing here names an account, host or company. Python tests: `
 | `remote_pidstat.sh` | `start`/`stop` pidstat on another box (the app box) for one step and fetch its files into `step-<N>/hosts/<name>/`. |
 | `../sipp/uas_callee.xml` | The called party scenario (`@PCAP@`, `@ANSWER_MS@`, `@BYE_WAIT_MS@`). |
 
+`meta.json` may carry `min_peak_calls` (int): the step fails when the peak of simultaneous calls (from the call logs' `startedAt`/`endedAt`, reported as `peak_calls`) is lower; without it nothing is checked.
+
 ## Several load generators (inbound)
 
 ```

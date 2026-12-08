@@ -15,7 +15,7 @@ process name seen on several hosts is taken from the host with the highest p95 (
 Outbound steps: step-<N>/outbound.jsonl (one line per placed call: {"callId", "scenario"}, written by outbound_driver.py)
 ties voice-app call logs (their `engineCallId`) to a scenario; logs without a match are `inbound`. Each scenario has an
 expected end reason (EXPECTED_REASONS) and must reach MIN_EXPECTED_PCT of its started calls.
-meta.json may carry cores (engine box), app_cores (voice-app + Decision Engine box), held_start_s / held_end_s / pidstat_interval_s: the held phase (see held_mean_cpu),
+meta.json may carry cores (engine box), app_cores (voice-app + Decision Engine box), min_peak_calls (int: fail when the peak of simultaneous calls in the call logs is lower), held_start_s / held_end_s / pidstat_interval_s: the held phase (see held_mean_cpu),
 sipp_generators_expected / sipp_generators_reporting (several load generators: a mismatch fails the step) and hook_rc
 ({hook: exit code} of load_ladder.sh's step hooks: non-zero fails the step).
 """
@@ -333,10 +333,35 @@ def call_log_stats(logs):
         if isinstance(fp, (int, float)):
             first_prompt.append(float(fp))
         for turn in log.get("turns") or []:
+            if turn.get("source", "voice") not in ("voice", "error"):
+                continue                       # silence / dtmf / noInput turns made no decide request (their 0 ms is no sample)
             t = (turn.get("timing") or {}).get("speechEndToDecisionMs")
             if isinstance(t, (int, float)):
                 decide.append(float(t))
     return reasons, first_prompt, decide
+
+
+def peak_concurrent(logs):
+    """Peak number of simultaneous calls from the call logs' startedAt / endedAt (epoch seconds). A call without
+    endedAt counts as open until the last timestamp seen. None when no log has a startedAt."""
+    ev, last = [], None
+    for log in logs:
+        a, b = log.get("startedAt"), log.get("endedAt")
+        if not isinstance(a, (int, float)):
+            continue
+        last = max(x for x in (last, a, b if isinstance(b, (int, float)) else None) if x is not None)
+        ev.append((float(a), float(b) if isinstance(b, (int, float)) else None))
+    if not ev:
+        return None
+    points = []
+    for a, b in ev:
+        points.append((a, 1))
+        points.append((last if b is None else b, -1))
+    cur = peak = 0
+    for _, d in sorted(points, key=lambda x: (x[0], x[1])):   # an end at the same instant as a start frees first
+        cur += d
+        peak = max(peak, cur)
+    return peak
 
 
 def resolve_limits(pass_no=1, profile="local", decide_p95_ms=None, first_prompt_p95_ms=None):
@@ -418,6 +443,13 @@ def judge(row, pass_no=1, limits=None):
             fails.append(f"{metric}: no data")
         elif v > 0:
             fails.append(f"{metric} +{v:g}")
+    mpc = row.get("min_peak_calls")
+    if isinstance(mpc, int) and not isinstance(mpc, bool):
+        pk = row.get("peak_calls")
+        if pk is None:
+            fails.append(f"peak concurrent calls: no data (need >= {mpc})")
+        elif pk < mpc:
+            fails.append(f"peak concurrent calls {pk} < {mpc} (the step never held the target load)")
     inc = lim.get("inclusive", False)
     limit = lim["decide_p95_ms"]
     d95 = row.get("decide_p95_ms")
@@ -668,6 +700,8 @@ def build_row(step_dir, pass_no=1, limits=None, engine_cores=None, app_cores=Non
         "hook_rc": meta.get("hook_rc"),
         "calls_completed": dl("voice-app", "voiceapp_calls_total"),
         "call_logs": len(logs),
+        "peak_calls": peak_concurrent(logs),
+        "min_peak_calls": meta.get("min_peak_calls"),
         "reasons": reasons,
         "scenarios": scenarios,
         "booked_pct": booked_pct,
@@ -718,7 +752,7 @@ def render_markdown(rows, pass_no=1, limits=None, expect=None):
     head = ["N", "started", "completed", "expected outcome %", "SIP rejects", "playout dropped", "VAD chunks skipped",
             "first prompt p50/p95 ms",
             "speech end->decision p50/p95 ms"] + [f"{p} CPU% p95 / RSS MB" for p in procs] + ["engine box CPU% p95"] \
-        + ["app box CPU% p95", "voice-app workers", "calls / voice-app core", "incomplete CPU samples", "result"]
+        + ["app box CPU% p95", "voice-app workers", "calls / voice-app core", "incomplete CPU samples", "peak calls", "result"]
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         started = (r["calls_started"] or 0) + (r.get("outbound_started") or 0) if r["calls_started"] is not None else r.get("outbound_started")
@@ -729,7 +763,8 @@ def render_markdown(rows, pass_no=1, limits=None, expect=None):
         cells += [f'{_f(r["cpu"][p]["p95"])} / {_f(r["cpu"][p]["rss_mb"])}' for p in procs]
         cells += [_f(((r["cpu"].get("engine-box")) or {}).get("p95"))]
         cells += [_f(((r["cpu"].get("app-box")) or {}).get("p95")), _f(r.get("voiceapp_workers")),
-                  _f(r.get("calls_per_voiceapp_core"), "{:.1f}"), _f(r.get("cpu_samples_incomplete"))]
+                  _f(r.get("calls_per_voiceapp_core"), "{:.1f}"), _f(r.get("cpu_samples_incomplete")),
+                  _f(r.get("peak_calls"))]
         cells.append("PASS" if r["pass"] else "FAIL: " + "; ".join(r["fail_reasons"]))
         out.append("| " + " | ".join(cells) + " |")
     out.append("")

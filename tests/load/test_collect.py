@@ -1317,5 +1317,32 @@ class FourServiceProfile(unittest.TestCase):
             self.assertEqual(r["cpu"]["engine-box"], {**r["cpu"]["media-engine"], "rss_mb": None})
 
 
+class DecideSourceAndPeak(unittest.TestCase):
+    def test_only_voice_error_and_unlabelled_turns_count_for_decide(self):
+        t = lambda src, ms: ({"source": src} if src else {}) | {"timing": {"speechEndToDecisionMs": ms}}
+        log = {"turns": [t("voice", 500), t("error", 700), t(None, 900), t("silence", 0), t("dtmf", 0), t("noInput", 0)]}
+        self.assertEqual(collect.call_log_stats([log])[2], [500.0, 700.0, 900.0])
+
+    def test_peak_concurrent_sweep(self):
+        logs = [{"startedAt": 0, "endedAt": 10}, {"startedAt": 5, "endedAt": 15}, {"startedAt": 10, "endedAt": 12},
+                {"startedAt": 20, "endedAt": 30}]
+        self.assertEqual(collect.peak_concurrent(logs), 2)       # end at 10 frees before the start at 10
+        self.assertEqual(collect.peak_concurrent([{"startedAt": 0, "endedAt": 5}, {"startedAt": 1}, {"startedAt": 9, "endedAt": 10}]), 2)
+        self.assertIsNone(collect.peak_concurrent([{}]))
+
+    def test_min_peak_calls_gate(self):
+        r = good_row()
+        self.assertEqual(collect.judge(r), (True, []))           # no meta key: unchanged
+        r.update(min_peak_calls=1900, peak_calls=1899)
+        ok, why = collect.judge(r)
+        self.assertFalse(ok)
+        self.assertEqual(len(why), 1)
+        self.assertIn("1899 < 1900", why[0])
+        r["peak_calls"] = 1900
+        self.assertTrue(collect.judge(r)[0])
+        r["peak_calls"] = None
+        self.assertFalse(collect.judge(r)[0])
+
+
 if __name__ == "__main__":
     unittest.main()
