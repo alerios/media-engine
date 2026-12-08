@@ -13,3 +13,7 @@ Generated with `sox <clip.wav> -r 8000 -c 1 -t ul <tmp.ulaw>` and `python3 make_
 - `amd_voicemail_pcmu.pcap`: outbound callee, a voicemail greeting (`amd/voicemail.wav`).
 - `amd_voicemail-after-ringtone_pcmu.pcap`: outbound callee, a greeting after a ringtone (`amd/voicemail-after-ringtone.wav`).
 - `amd_screener_pcmu.pcap`: outbound callee, a call screener (`amd/screener.wav`).
+
+The outbound load tests play these four pcaps from `tests/sipp/uas_callee.xml` (one SIPp UAS process per clip,
+`tests/load/outbound_uas.sh`); `amd_screener` and the others end in 2 s of silence packets, after which the UAS sends
+nothing until the engine hangs up.

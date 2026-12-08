@@ -11,12 +11,34 @@
 #           --stop-at-first-fail       stop at the first failing step (default)
 #           --no-stop-at-first-fail    run every step
 #           --pass 1|2                 criteria set for collect.py (Pass 2 allows 1.5 s speech end -> decision p95)
+#           --profile local|aws        collect.py limits (default local = today's values; aws = decision p95 1.5 s, first
+#                                      prompt p95 1 s, app box CPU p95 <= 80% of APP_CORES)
 # Environment (defaults are the local single-host values):
 #   SIPP_TARGET=127.0.0.1:${E2E_SIP_PORT:-5060}   where SIPp sends INVITEs (call-engine host:port)
 #   SIPP_LOCAL_IP=127.0.0.1                       -i / -mi of SIPp (the load generator's private IP on the rig)
 #   SIPP_SSH=                                     user@loadgen: run sipp natively there over ssh instead of the
 #                                                 local compose container (repo checkout at SIPP_REMOTE_DIR, needs
 #                                                 sipp with pcap support and CAP_NET_RAW; untested, see docs)
+#   SIPP_HOSTS=                                   several load generators: space separated hosts (`local` allowed). N, the rate
+#                                                 and 3N are split across them (remainder to the first hosts, at least 1 call/s
+#                                                 each), one sipp per host in parallel; the host list is run through
+#                                                 LOAD_REMOTE_CMD (`<cmd> <host> '<command>'`, default ssh, see sipp_ssh.sh).
+#                                                 Needs SIPP_REMOTE_DIR (repo checkout on every generator; the XML is sent inline).
+#                                                 Output: step-N/sipp.<i>.log per host, concatenated into sipp.log.
+#   SIPP_LOCAL_IPS=                               space separated, one per SIPP_HOSTS entry: that generator's -i/-mi (default
+#                                                 SIPP_LOCAL_IP for all)
+#   APP_CORES=                                    cores of the voice-app box, written to meta.json (app box CPU rule, aws profile;
+#                                                 --profile aws refuses to start without it or --app-cores in COLLECT_ARGS)
+#   STEP_HOOK_BG=                                 shell command started at the start of every step and waited for at its end,
+#                                                 with STEP_DIR and STEP_N exported (for the mixed run: run outbound_driver.py
+#                                                 there with --out "$STEP_DIR/outbound.jsonl" and --duration for the step)
+#   STEP_START_HOOK=                              shell command run (and waited for) before the step's load starts, and
+#   STEP_END_HOOK=                                one run after the step's load and scrapes (before the call logs are copied
+#                                                 from CALLS_DIR, and before the step is judged); same
+#                                                 exports. For a remote app box: start pidstat there, then fetch its files into
+#                                                 "$STEP_DIR/hosts/<name>/" (tests/load/remote_pidstat.sh start|stop does both).
+#                                                 A non-zero exit of any hook fails the step (meta.json hook_rc).
+#   COLLECT_ARGS=                                 extra collect.py options (--engine-cores, --app-cores, --first-prompt-p95-ms ...)
 #   ENGINE_METRICS_HOST=127.0.0.1                 call-engine health/metrics (port 9001) is scraped on it
 #   VOICEAPP_WORKERS=1                            voice-app worker processes. 1 = a single uvicorn on :8100 (the "before"
 #                                                 mode, works with a voice-jev checkout that has no launcher). W > 1 starts
@@ -33,7 +55,9 @@
 #   VOICE_JEV_DIR=../voice-jev   TTS_PROVIDER=mock   DECISION_PROFILE (defaults to <provider>)   DECIDE_MAX_INFLIGHT
 #   STEP_PIDSTAT_SECS=1                           pidstat interval
 #   ENGINE_CORES=$(nproc)                         cores of the call-engine box, written to meta.json (the CPU limit is 70% of
-#                                                 this many cores); set it when the engine runs on another box (--no-stack)
+#                                                 this many cores); set it when the engine runs on another box (--no-stack).
+#                                                 --profile aws has no default: it refuses to start without ENGINE_CORES or
+#                                                 --engine-cores in COLLECT_ARGS
 #   NO_BUILD=1                                    stack mode: no image build (up --no-build for call-engine; the sipp image
 #                                                 must already exist, or the sipp run builds it on first use)
 # Safety: only starts and kills its own processes; compose project media-engine-e2e only; never touches other containers.
@@ -42,19 +66,29 @@ cd "$(dirname "$0")/../.."
 ROOT="$PWD"
 source "$ROOT/tests/load/sipp_ssh.sh"
 
-STACK=1; STOP_FIRST=1; PASS_NO=1
+STACK=1; STOP_FIRST=1; PASS_NO=1; PROFILE=local
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-stack) STACK=0 ;;
     --stop-at-first-fail) STOP_FIRST=1 ;;
     --no-stop-at-first-fail) STOP_FIRST=0 ;;
     --pass) PASS_NO="${2:?--pass needs 1 or 2}"; shift ;;
+    --profile) PROFILE="${2:?--profile needs local or aws}"; shift ;;
     -h|--help) sed -n "2,/^set -uo/{/^set -uo/d;p}" "$0"; exit 0 ;;
     --*) echo "unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
   shift
 done
+case "$PROFILE" in local|aws) ;; *) echo "bad --profile '$PROFILE'" >&2; exit 2 ;; esac
+if [ "$PROFILE" = aws ]; then   # the box sizes must be explicit: this machine's nproc is not the engine's or the app's box
+  [ -n "${ENGINE_CORES:-}" ] || [[ " ${COLLECT_ARGS:-} " == *" --engine-cores "* ]] || { echo "--profile aws needs ENGINE_CORES (or --engine-cores in COLLECT_ARGS)" >&2; exit 2; }
+  [ -n "${APP_CORES:-}" ] || [[ " ${COLLECT_ARGS:-} " == *" --app-cores "* ]] || { echo "--profile aws needs APP_CORES (or --app-cores in COLLECT_ARGS)" >&2; exit 2; }
+fi
+for v in ENGINE_CORES APP_CORES; do case "${!v:-1}" in *[!0-9]*|0) echo "bad $v '${!v}'" >&2; exit 2 ;; esac; done
+if [ -z "${ENGINE_CORES:-}" ]; then
+  if [ "$PROFILE" = aws ]; then ENGINE_CORES=null; else ENGINE_CORES="$(nproc)"; fi
+fi
 PROVIDER="${1:?usage: load_ladder.sh [options] <provider> [steps...]}"; shift
 STEPS="${*:-10 25 50 100 200}"
 for s in $STEPS; do case "$s" in ''|*[!0-9]*|0) echo "bad step '$s'" >&2; exit 2 ;; esac; done
@@ -222,7 +256,13 @@ active_calls() { # sum over the workers; empty when no worker answered
 run_sipp() { # N rate total timeout_s xml_basename run_id -> stdout/stderr to caller
   local n="$1" rate="$2" total="$3" tmo="$4" xml="$5" run="$6"
   local args=(-sf "tests/sipp/.gen/$xml" -cid_str "${run}-%u@%s" -i "$SIPP_LOCAL_IP" -mi "$SIPP_LOCAL_IP" -l "$n" -r "$rate" -m "$total" -timeout "${tmo}s" -nostdin)
-  if [ -n "${SIPP_SSH:-}" ]; then
+  if [ -n "${SIPP_HOSTS:-}" ]; then
+    local rd="${SIPP_REMOTE_DIR:?set SIPP_REMOTE_DIR (repo checkout on the load generators)}"
+    run_sipp_hosts "$SIPP_HOSTS" "${SIPP_LOCAL_IPS:-}" "$SIPP_LOCAL_IP" "$tmo" "tests/sipp/.gen/$xml" "$rd" "$SIPP_TARGET" "$run" "$n" "$rate" "$total" "$D/sipp"
+    local rc=$?
+    for f in "$D"/sipp.[0-9]*.log; do [ -f "$f" ] && { echo "== $(basename "$f")"; cat "$f"; }; done
+    return "$rc"
+  elif [ -n "${SIPP_SSH:-}" ]; then
     local rd="${SIPP_REMOTE_DIR:?set SIPP_REMOTE_DIR (repo checkout on the load generator)}"
     run_remote_sipp "$SIPP_SSH" "$tmo" "tests/sipp/.gen/$xml" "$rd" "$SIPP_TARGET" "$SIPP_LOCAL_IP" "$run" "$n" "$rate" "$total"
   else
@@ -252,31 +292,50 @@ for N in $STEPS; do
   set -m
   ( while :; do { date +%T; docker stats --no-stream --format '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' $("${COMPOSE[@]}" ps -q 2>/dev/null | grep -v '^$' | grep -v sipp); } >>"$D/docker_stats.txt" 2>&1; sleep 5; done ) & DSPID=$!; BG+=(-$DSPID); set +m
 
+  HOOK_RC=""
+  run_hook() { # name command: run it now with STEP_DIR / STEP_N, output to hook-<name>.log, rc into HOOK_RC
+    local rc; STEP_DIR="$D" STEP_N="$N" bash -c "$2" >"$D/hook-$1.log" 2>&1; rc=$?
+    [ "$rc" -ne 0 ] && echo "step hook $1 exited with $rc (see $D/hook-$1.log)"
+    HOOK_RC="$HOOK_RC${HOOK_RC:+,}\"$1\":$rc"
+  }
+  [ -n "${STEP_START_HOOK:-}" ] && run_hook start "$STEP_START_HOOK"
+  HOOKPID=""
+  if [ -n "${STEP_HOOK_BG:-}" ]; then STEP_DIR="$D" STEP_N="$N" bash -c "$STEP_HOOK_BG" >"$D/hook.log" 2>&1 & HOOKPID=$!; BG+=($HOOKPID); fi
   T0=$(date +%s)
   run_sipp "$N" "$RATE" "$TOTAL" "$TMO" "$XML" "$RUN" >"$D/sipp.log" 2>&1; SIPP_RC=$?
   T1=$(date +%s)
+  if [ -n "$HOOKPID" ]; then
+    wait "$HOOKPID"; rc=$?; [ "$rc" -ne 0 ] && echo "step hook exited with $rc (see $D/hook.log)"
+    HOOK_RC="$HOOK_RC${HOOK_RC:+,}\"bg\":$rc"
+  fi
   # let in-flight calls finish and logs flush
   for _ in $(seq 1 60); do [ "$(active_calls)" = "0" ] && break; sleep 1; done
   sleep 2
   [ -n "$PSPID" ] && kill "$PSPID" 2>/dev/null; kill -- -"$DSPID" 2>/dev/null
   wait "$PSPID" "$DSPID" 2>/dev/null
   scrape_all "$D" after
+  [ -n "${STEP_END_HOOK:-}" ] && run_hook end "$STEP_END_HOOK"   # before the call logs are copied: it may sync them into CALLS_DIR
   ls "$CALLS_DIR" 2>/dev/null | sort | comm -13 "$D/.calls_before" - | while read -r f; do cp "$CALLS_DIR/$f" "$D/calls/"; done
   rm -f "$D/.calls_before"
-  CREATED="$(grep -E 'Total Calls created' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
-  SUCC="$(grep -E 'Successful call +\|' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
-  FAILD="$(grep -E 'Failed call +\|' "$D/sipp.log" | tail -1 | awk -F'|' '{print $3}' | tr -d ' ')"
+  # Totals over the generator logs (sipp_ssh.sh). With several generators, one that never reported (ssh failed, host down)
+  # makes the totals empty, so CREATED falls back to 3N and the step fails instead of passing at reduced load.
+  if [ -n "${SIPP_HOSTS:-}" ]; then
+    LOGS=("$D"/sipp.[0-9]*.log); GEN_WANT="$(sipp_generators "$N" "$SIPP_HOSTS")"; GEN_GOT="$(sipp_reporting "${LOGS[@]}")"
+  else LOGS=("$D/sipp.log"); GEN_WANT=1; GEN_GOT=null; fi
+  CREATED="$(sipp_total 'Total Calls created' "$GEN_WANT" "${LOGS[@]}")"
+  SUCC="$(sipp_total 'Successful call +\|' "$GEN_WANT" "${LOGS[@]}")"; FAILD="$(sipp_total 'Failed call +\|' "$GEN_WANT" "${LOGS[@]}")"
+  [ "$GEN_GOT" = null ] && GEN_WANT=null
   # Held phase (for calls per voice-app core), in seconds after pidstat started (collect.py reads each sample's Time column): from when N calls are up
   # (arrivals at RATE/s reach N after ceil(N/RATE) s, plus the lag SIPp took to start) to the last arrival (TOTAL/RATE s).
   HELD_LAG=$((T0 - PS_START)); HELD_START=$(( (N + RATE - 1) / RATE + HELD_LAG )); HELD_END=$(( TOTAL / RATE + HELD_LAG ))
-  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s,"cores":%s}\n' \
+  printf '{"concurrency":%s,"rate":%s,"calls_expected":%s,"sipp_calls_created":%s,"sipp_successful":%s,"sipp_failed":%s,"sipp_rc":%s,"duration_s":%s,"provider":"%s","pass":%s,"voiceapp_workers":%s,"held_start_s":%s,"held_end_s":%s,"pidstat_interval_s":%s,"pidstat_start_epoch":%s,"cores":%s,"app_cores":%s,"sipp_generators_expected":%s,"sipp_generators_reporting":%s,"hook_rc":{%s}}\n' \
     "$N" "$RATE" "$TOTAL" "${CREATED:-$TOTAL}" "${SUCC:-null}" "${FAILD:-null}" "$SIPP_RC" "$((T1 - T0))" "$PROVIDER" "$PASS_NO" \
-    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "${ENGINE_CORES:-$(nproc)}" >"$D/meta.json"
+    "$VOICEAPP_WORKERS" "$HELD_START" "$HELD_END" "$STEP_PIDSTAT_SECS" "$PS_START" "$ENGINE_CORES" "${APP_CORES:-null}" "$GEN_WANT" "$GEN_GOT" "$HOOK_RC" >"$D/meta.json"
   echo "sipp rc=$SIPP_RC duration=$((T1 - T0))s; call logs: $(ls "$D/calls" | wc -l)"
 
   # judge this step alone (collect.py reads step-* dirs of a results dir: use a one-step view)
   VIEW="$(mktemp -d)"; ln -s "$D" "$VIEW/step-$N"
-  python3 -I tests/load/collect.py --pass "$PASS_NO" --no-write "$VIEW" | tee "$D/row.md" | sed -n 3p | cut -c1-400
+  python3 -I tests/load/collect.py --pass "$PASS_NO" --profile "$PROFILE" ${COLLECT_ARGS:-} --no-write "$VIEW" | tee "$D/row.md" | sed -n 3p | cut -c1-400
   RC=${PIPESTATUS[0]}; rm -rf "$VIEW"
   if [ "$RC" -ne 0 ]; then
     echo "STEP $N FAILED: $(sed -n 3p "$D/row.md" | awk -F'|' '{print $(NF-1)}')"
@@ -285,7 +344,7 @@ for N in $STEPS; do
   fi
 done
 
-python3 -I tests/load/collect.py --pass "$PASS_NO" "$RESULTS" >"$RESULTS/summary.stdout" 2>&1
+python3 -I tests/load/collect.py --pass "$PASS_NO" --profile "$PROFILE" ${COLLECT_ARGS:-} "$RESULTS" >"$RESULTS/summary.stdout" 2>&1
 echo; cat "$RESULTS/summary.md" 2>/dev/null
 [ -n "$FIRST_FAIL" ] && echo "first failing step: $FIRST_FAIL (see tests/load results; docker_stats.txt and pidstat.txt show which service saturated)"
 exit "$STATUS"
