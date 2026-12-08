@@ -5,12 +5,12 @@
 mod hosted;
 mod support;
 
+use hosted::Hosted;
 use media_engine::anchor_headers::{HeaderNames, TrustedSources};
 use media_engine::calls_api::{self, CallsApi};
 use media_engine::directory::{AnchoredDirectory, CallDirectory};
 use media_engine::forks::ForkTable;
 use media_engine::outbound::{OutboundDialer, OutboundRequest, PlaceError};
-use hosted::Hosted;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

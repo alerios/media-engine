@@ -1,12 +1,12 @@
 //! Engine VAD and paced playout through the bridge, with a fake Silero model (no model file).
 
-use media_engine::bridge::{
-    AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeHandle, CallMediaIo, spawn,
-};
 use engine_common::health::Metrics;
 use engine_stream::listen::ListenConfig;
 use engine_vad::{Model, VadParams, VadPool};
 use futures_util::{SinkExt, StreamExt};
+use media_engine::bridge::{
+    AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeHandle, CallMediaIo, spawn,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

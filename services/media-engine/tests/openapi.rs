@@ -1,7 +1,7 @@
 //! OpenAPI 3.1 document and Swagger UI for the Calls API.
 
-use media_engine::calls_api::{docs_router, openapi};
 use engine_common::health::{self, Metrics};
+use media_engine::calls_api::{docs_router, openapi};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

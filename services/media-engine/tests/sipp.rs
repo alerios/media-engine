@@ -5,6 +5,10 @@
 //! Each test uses its own SIP / SIPp / RTP ports (base 15060, dev boxes often hold UDP 5060) and the
 //! tests are serialised.
 
+use echo_app::{Event, app_with_events};
+use engine_calls::routes::Routes;
+use engine_calls::service::Config;
+use engine_common::health::Metrics;
 use media_engine::anchor::{Anchor, AnchorConfig};
 use media_engine::anchor_headers::{self as ah, HeaderNames};
 use media_engine::engine::Engine;
@@ -13,10 +17,6 @@ use media_engine::forks::ForkDoor;
 use media_engine::voip::{
     DEFAULT_MIN_SE, DEFAULT_RTP_TIMEOUT, DEFAULT_SESSION_EXPIRES, Voip, VoipConfig,
 };
-use echo_app::{Event, app_with_events};
-use engine_calls::routes::Routes;
-use engine_calls::service::Config;
-use engine_common::health::Metrics;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -155,8 +155,9 @@ impl Rig {
             routes: Routes::with_default(&format!("ws://127.0.0.1:{echo_port}/app")),
             ..Config::default()
         };
-        let mut engine = Engine::new(cfg, metrics.clone())
-            .with_media_watch(media_engine::engine::MediaWatch::from_secs(rtp_timeout_secs));
+        let mut engine = Engine::new(cfg, metrics.clone()).with_media_watch(
+            media_engine::engine::MediaWatch::from_secs(rtp_timeout_secs),
+        );
         let mut anchor_ref = None;
         if let Some(p) = router_port {
             let acfg = AnchorConfig::new(

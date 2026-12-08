@@ -3,6 +3,8 @@
 #[path = "support/hosted.rs"]
 mod hosted;
 
+use engine_calls::service::EndReason;
+use hosted::{Hosted, start_app_slow, start_app_with};
 use media_engine::anchor::{COriginator, LegParts};
 use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
 use media_engine::directory::CallInfo;
@@ -10,8 +12,6 @@ use media_engine::engine::{Activity, Hangup, MediaProbe};
 use media_engine::outbound::{
     AllowList, OutboundConfig, OutboundDialer, OutboundMode, OutboundRequest, PlaceError,
 };
-use engine_calls::service::EndReason;
-use hosted::{Hosted, start_app_slow, start_app_with};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

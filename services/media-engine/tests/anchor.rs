@@ -1,6 +1,8 @@
 //! The B/C anchor with fake legs: B (inbound) and C (outbound) are in-memory, the relay, taps,
 //! re-INVITE seam and teardown are the real code.
 
+use engine_calls::service::EndReason;
+use engine_common::health::Metrics;
 use media_engine::anchor::{
     Anchor, AnchorConfig, AnchorEvent, BLeg, COriginator, DtmfSink, ForkEntry, LegParts,
     ReinviteSignal, Streams,
@@ -8,8 +10,6 @@ use media_engine::anchor::{
 use media_engine::anchor_headers::{self as ah, HeaderNames};
 use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
 use media_engine::engine::{Activity, Hangup, MediaProbe};
-use engine_calls::service::EndReason;
-use engine_common::health::Metrics;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -1,11 +1,11 @@
 //! Bridge tests driven through fake `CallMediaIo` implementations (no rvoip, no SIPp).
 
-use media_engine::bridge::{
-    AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeEvent, BridgeHandle, CallMediaIo, spawn,
-};
 use engine_common::health::Metrics;
 use engine_stream::listen::ListenConfig;
 use futures_util::{SinkExt, StreamExt};
+use media_engine::bridge::{
+    AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeEvent, BridgeHandle, CallMediaIo, spawn,
+};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
