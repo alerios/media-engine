@@ -833,5 +833,103 @@ class SippSshCommand(unittest.TestCase):
         self.assertIn(r"mkdir -p -- /srv/a\ b\;rm\ -rf\ x/tests/sipp/.gen", lines[0])
 
 
+class MultiGenerator(unittest.TestCase):
+    """Splitting N over G load generators and the pluggable remote command (command construction only)."""
+
+    def bash(self, script, env=None):
+        e = dict(os.environ, **(env or {}))
+        return subprocess.run(["bash", "-c", f"source {LIB}\n{script}"], capture_output=True, text=True, timeout=30, env=e)
+
+    def test_split_share_sums_and_spreads_remainder(self):
+        r = self.bash('for n in 10 100 250 1000 2500; do t=0; o=""; for i in 0 1 2 3; do s=$(split_share $n 4 $i); t=$((t+s)); o="$o $s"; done; echo "$n:$t:$o"; done')
+        rows = [x.split(":") for x in r.stdout.splitlines()]
+        self.assertEqual([(a, b) for a, b, _ in rows], [("10", "10"), ("100", "100"), ("250", "250"), ("1000", "1000"), ("2500", "2500")])
+        self.assertEqual(rows[0][2].split(), ["3", "3", "2", "2"])
+        self.assertEqual(rows[2][2].split(), ["63", "63", "62", "62"])
+
+    def test_remote_exec_uses_the_plug_and_local_runs_here(self):
+        with tempfile.TemporaryDirectory() as t:
+            plug = Path(t) / "plug.sh"
+            plug.write_text('#!/bin/bash\nprintf "PLUG[%s]\\n" "$@"\n')
+            plug.chmod(0o755)
+            r = self.bash('remote_exec "i-abc def" "echo hi; id"', {"LOAD_REMOTE_CMD": f"{plug} --region x"})
+            self.assertEqual(r.stdout.splitlines(), ["PLUG[--region]", "PLUG[x]", "PLUG[i-abc def]", "PLUG[echo hi; id]"])
+            self.assertEqual(self.bash('remote_exec local "echo here"').stdout, "here\n")
+
+    def test_run_sipp_hosts_splits_and_labels_each_generator(self):
+        with tempfile.TemporaryDirectory() as t:
+            xml = Path(t) / "x.xml"
+            xml.write_text("<scenario/>")
+            r = self.bash(f'run_sipp_hosts "g1 g2 g3 g4" "10.0.0.1 10.0.0.2" 10.9.9.9 100 {xml} /srv/me 10.1.1.1:5060 RUN 1000 100 3000 {t}/sipp; echo rc=$?',
+                          {"LOAD_REMOTE_ECHO": "1"})
+            self.assertIn("rc=0", r.stdout, r.stderr)
+            cmds = [(Path(t) / f"sipp.{i}.log").read_text() for i in range(4)]
+        for i, c in enumerate(cmds):
+            self.assertIn(f"REMOTE g{i + 1} ::", c)
+            self.assertIn("-cid_str RUNh%s-%%u@%%s" % i, c)
+            self.assertIn("-l 250", c)
+            self.assertIn("-r 25", c)
+            self.assertIn("-m 750", c)
+            self.assertIn("base64 -d", c)
+        self.assertIn("-i 10.0.0.1 -mi 10.0.0.1", cmds[0])
+        self.assertIn("-i 10.0.0.2 -mi 10.0.0.2", cmds[1])
+        self.assertIn("-i 10.9.9.9 -mi 10.9.9.9", cmds[2])        # no ip given for the third: the default
+
+    def test_small_n_gives_every_generator_at_least_one_cps_and_skips_empty_ones(self):
+        with tempfile.TemporaryDirectory() as t:
+            xml = Path(t) / "x.xml"
+            xml.write_text("<scenario/>")
+            self.bash(f'run_sipp_hosts "a b c" "" 1.1.1.1 60 {xml} /r T:1 RUN 2 1 6 {t}/s', {"LOAD_REMOTE_ECHO": "1"})
+            logs = {i: (Path(t) / f"s.{i}.log") for i in range(3)}
+            self.assertIn("-l 1", logs[0].read_text())
+            self.assertIn("-r 1", logs[0].read_text())
+            self.assertIn("-l 1", logs[1].read_text())
+            self.assertFalse(logs[2].exists())                      # 0 calls for the third generator: nothing started
+
+
+class OutboundUas(unittest.TestCase):
+    SCRIPT = Path(__file__).resolve().parent / "outbound_uas.sh"
+
+    def run_script(self, *args, env=None):
+        return subprocess.run(["bash", str(self.SCRIPT), *args], capture_output=True, text=True, timeout=30,
+                              env=dict(os.environ, **(env or {})))
+
+    def test_targets_are_host_major_with_one_port_per_clip(self):
+        r = self.run_script("targets", env={"UAS_HOSTS": "u@h1,10.0.0.5 h2", "UAS_BASE_PORT": "16000"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "person sip:callee@10.0.0.5:16000", "voicemail sip:callee@10.0.0.5:16001",
+            "voicemail-after-ringtone sip:callee@10.0.0.5:16002", "screener sip:callee@10.0.0.5:16003",
+            "person sip:callee@h2:16000", "voicemail sip:callee@h2:16001",
+            "voicemail-after-ringtone sip:callee@h2:16002", "screener sip:callee@h2:16003"])
+        with tempfile.TemporaryDirectory() as t:                    # the driver accepts what the script writes
+            f = Path(t) / "targets.txt"
+            f.write_text(r.stdout)
+            self.assertEqual(len(outbound_driver.read_targets(str(f))), 8)
+
+    def test_start_echo_builds_one_command_per_clip_and_host(self):
+        r = self.run_script("start", "--echo", env={"UAS_HOSTS": "h1 h2", "UAS_REMOTE_DIR": "/srv/x y", "UAS_ANSWER_MS": "1500"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmds = [x for x in r.stdout.splitlines() if x.startswith("REMOTE ")]
+        self.assertEqual(len(cmds), 8)
+        self.assertIn("REMOTE h1 ::", cmds[0])
+        self.assertIn("-p 15200 -mp 30000", cmds[0])
+        self.assertIn("-p 15203 -mp 45000", cmds[3])
+        self.assertIn(r"/srv/x\ y/tests/sipp", cmds[0])
+        self.assertIn("-i h1 -mi h1", cmds[0])
+
+    def test_bad_usage(self):
+        self.assertEqual(self.run_script("nope").returncode, 2)
+        self.assertEqual(self.run_script("targets", env={"UAS_BASE_PORT": "x"}).returncode, 2)
+
+    def test_pcaps_exist_for_every_clip(self):
+        pc = Path(__file__).resolve().parents[1] / "sipp" / "pcap"
+        for n in ("amd_person_yes_pcmu.pcap", "amd_voicemail_pcmu.pcap", "amd_voicemail-after-ringtone_pcmu.pcap", "amd_screener_pcmu.pcap"):
+            self.assertTrue((pc / n).is_file(), n)
+        xml = (Path(__file__).resolve().parents[1] / "sipp" / "uas_callee.xml").read_text()
+        for ph in ("@PCAP@", "@ANSWER_MS@", "@BYE_WAIT_MS@"):
+            self.assertIn(ph, xml)
+
+
 if __name__ == "__main__":
     unittest.main()
