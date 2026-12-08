@@ -20,6 +20,11 @@ info:
       URL must satisfy `FORK_URL_ALLOWLIST`.
 
     URLs may carry tokens: the engine never logs them (only host and port).
+
+    `listen` has two opt-in features, asked for by the `listen` verb (see `call-app-protocol.asyncapi.yaml`):
+    engine VAD (`vad`) and a larger paced playout buffer with marks (`bidirectionalAudio.maxBufferMs`).
+    A `listen` that asks for neither is the plain stream described here: continuous 20 ms audio to
+    the app, a 2 s playout buffer, and no `capabilities` field in the first frame.
 defaultContentType: application/json
 channels:
   listen:
@@ -29,6 +34,11 @@ channels:
       `/media/TOKEN`). The engine connects when the verb runs and closes with 1000 when the stream
       is stopped or the call ends. An application that stops reading for 5 s gets the stream closed;
       the close surfaces as a `verb:hook` (its `actionHook`) on the call-app socket.
+
+      Text and binary messages from the engine are written in this order of priority: DTMF, then the
+      ordered event queue (marks and VAD events, each `speechEnd` followed at once by its utterance
+      binary), then audio. The event queue holds 64 items and never drops: an app that stops reading
+      until it is full gets the stream closed.
     parameters:
       path:
         description: Application-defined path (may carry a token).
@@ -43,6 +53,16 @@ channels:
         $ref: '#/components/messages/listenAudioIn'
       killAudio:
         $ref: '#/components/messages/killAudio'
+      mark:
+        $ref: '#/components/messages/mark'
+      vadControl:
+        $ref: '#/components/messages/vadControl'
+      markEvent:
+        $ref: '#/components/messages/markEvent'
+      vadEvent:
+        $ref: '#/components/messages/vadEvent'
+      utterance:
+        $ref: '#/components/messages/utterance'
   fork:
     address: /{path}
     description: |
@@ -72,7 +92,7 @@ operations:
     action: send
     channel:
       $ref: '#/channels/listen'
-    summary: The caller's audio, mono, 20 ms frames.
+    summary: The caller's audio, mono, 20 ms frames (not sent when engine VAD is on).
     messages:
       - $ref: '#/channels/listen/messages/audioFromEngine'
   sendDtmf:
@@ -93,9 +113,44 @@ operations:
     action: receive
     channel:
       $ref: '#/channels/listen'
-    summary: Flush the audio queued for the caller.
+    summary: Flush the audio queued for the caller (queued marks are reported cleared).
     messages:
       - $ref: '#/channels/listen/messages/killAudio'
+  receiveMark:
+    action: receive
+    channel:
+      $ref: '#/channels/listen'
+    summary: Queue a named mark after the audio received so far (needs bidirectionalAudio enabled).
+    messages:
+      - $ref: '#/channels/listen/messages/mark'
+  receiveVadControl:
+    action: receive
+    channel:
+      $ref: '#/channels/listen'
+    summary: Arm, disarm, reset or retune engine VAD (ignored when VAD is off).
+    messages:
+      - $ref: '#/channels/listen/messages/vadControl'
+  sendMarkEvent:
+    action: send
+    channel:
+      $ref: '#/channels/listen'
+    summary: A mark was played or cleared.
+    messages:
+      - $ref: '#/channels/listen/messages/markEvent'
+  sendVadEvent:
+    action: send
+    channel:
+      $ref: '#/channels/listen'
+    summary: Engine VAD speechStart, speaking or speechEnd (only with VAD on).
+    messages:
+      - $ref: '#/channels/listen/messages/vadEvent'
+  sendUtterance:
+    action: send
+    channel:
+      $ref: '#/channels/listen'
+    summary: One binary message with the utterance, right after its speechEnd (only with VAD on).
+    messages:
+      - $ref: '#/channels/listen/messages/utterance'
   sendForkMetadata:
     action: send
     channel:
@@ -117,10 +172,19 @@ components:
       title: Listen metadata (text frame)
       summary: First frame on listen. JSON text.
       description: |
-        `callSid` is the call-app `call_sid`; `callId` the SIP Call-ID; `from` and `to` as in
+        `callSid` is the call-app `call_sid`; `callId` the engine's call id (the id the Calls REST API uses); `from` and `to` as in
         `session:new`; `sampleRate` the rate of every audio frame in both directions. The `listen`
         verb's own `metadata` fields are merged in at the top level; `metadata` (an object, `{}`
         when the verb had none) is always present.
+
+        `capabilities` is present only when the `listen` asked for `vad` or `bidirectionalAudio.maxBufferMs`;
+        without it, nothing about the stream changed. `capabilities.vad` is true when engine VAD is
+        on for this stream. It is false when VAD was asked for but the engine has no model
+        (`VAD_MODEL_PATH` unset, or it failed to load at startup): the stream is then the plain
+        continuous one and the app must do its own VAD. `capabilities.marks` is true: marks work
+        on every stream whose `bidirectionalAudio` is enabled. `capabilities.maxBufferMs` is the
+        playout cap in force (2000 unless the `listen` raised it with bidirectional audio enabled).
+        A `listen` with `vad: {enabled: false}` is a plain listen and gets no `capabilities`.
       payload:
         $ref: '#/components/schemas/listenMetadata'
       examples:
@@ -133,11 +197,25 @@ components:
             sampleRate: 16000
             dialogue: x
             metadata: {}
+        - name: first frame when vad and maxBufferMs were asked for
+          payload:
+            callSid: 7b1d2a4e-8c30-4d5f-a1e9-52f0c6b3d7a8
+            callId: c1
+            from: '"Alice" <sip:alice@example.com>;tag=1'
+            to: <sip:1234@example.com>
+            sampleRate: 16000
+            metadata: {}
+            capabilities:
+              vad: true
+              marks: true
+              maxBufferMs: 60000
     listenAudioOut:
       name: listenAudioOut
       title: Audio to the app (binary frame)
       summary: L16 LE mono, 20 ms (sampleRate / 50 samples).
-      description: One binary frame per 20 ms. At 16000 Hz a frame is 320 samples, 640 bytes.
+      description: |
+        One binary frame per 20 ms. At 16000 Hz a frame is 320 samples, 640 bytes. Not sent while
+        engine VAD is on for the stream: the app gets `vad` events and one `utterance` binary instead.
       contentType: application/octet-stream
       payload:
         type: string
@@ -150,8 +228,10 @@ components:
       title: Audio from the app (binary frame)
       summary: L16 LE mono at sampleRate, any frame size.
       description: |
-        Re-chunked into 20 ms frames and played to the caller through a buffer of at most 2 s
-        (the oldest audio is dropped when it is full). A trailing odd byte is ignored. Ignored
+        Re-chunked into 20 ms frames and played to the caller through a buffer of at most 2 s, or
+        `bidirectionalAudio.maxBufferMs` (up to 60 s) when the `listen` raised it, so an app can send
+        a whole prompt at once (the oldest audio is dropped when the buffer is full). A message
+        may be up to 1 MiB. A trailing odd byte is ignored. Ignored
         entirely unless `bidirectionalAudio.enabled` is true.
       contentType: application/octet-stream
       payload:
@@ -180,12 +260,134 @@ components:
       name: killAudio
       title: killAudio (text frame)
       summary: App to engine. Flush the playout buffer (barge-in).
+      description: |
+        Every mark still queued is reported `cleared` (`markEvent`), in queue order.
       payload:
         $ref: '#/components/schemas/killAudio'
       examples:
         - name: flush
           payload:
             type: killAudio
+    mark:
+      name: mark
+      title: mark (text frame)
+      summary: App to engine. Name a point in the playout queue.
+      description: |
+        `name` is 1 to 64 characters. The mark is queued after the audio received so far; when
+        playback reaches it the engine sends `markEvent` with `state: played`. A mark with
+        nothing queued before it is reported `played` at the next 20 ms tick. If `killAudio`
+        flushes the queue first, it is reported `cleared` instead, so every mark ends as one or
+        the other. At most 32 marks may be outstanding per stream; one more, an empty or too long
+        name, or a mark on a stream without bidirectional audio is ignored and counted in
+        `stream_control_invalid_total`.
+      payload:
+        $ref: '#/components/schemas/mark'
+      examples:
+        - name: end of a prompt
+          payload:
+            type: mark
+            name: p1
+    vadControl:
+      name: vadControl
+      title: vad control (text frame)
+      summary: App to engine. Partial update of the per-call engine VAD.
+      description: |
+        Every field is optional. Applied in this order: `reset` clears the detector (hysteresis,
+        Silero state, pre-roll ring, the open utterance, and the stream clock that the `ms` of the
+        events counts from); the numbers replace the per-call `endSilenceMs`, `maxUtteranceMs`
+        and `trailingMs`; `armed: false` stops inference and drops an open utterance without
+        sending it; `armed: true` starts inference. A stream starts armed. The numbers are
+        checked like the `listen` fields against the values after the merge, so lowering
+        `endSilenceMs` below the current `trailingMs` needs `trailingMs` in the same message.
+        An invalid message is ignored as a whole and counted in `stream_control_invalid_total`.
+        Ignored (not counted) when VAD is off for the stream.
+      payload:
+        $ref: '#/components/schemas/vadControl'
+      examples:
+        - name: start a turn
+          payload:
+            type: vad
+            reset: true
+            armed: true
+            endSilenceMs: 800
+            maxUtteranceMs: 12000
+            trailingMs: 300
+        - name: stop listening
+          payload:
+            type: vad
+            armed: false
+    markEvent:
+      name: markEvent
+      title: mark event (text frame)
+      summary: Engine to app. A mark was played or cleared.
+      payload:
+        $ref: '#/components/schemas/markEvent'
+      examples:
+        - name: played
+          payload:
+            event: mark
+            name: p1
+            state: played
+        - name: cleared by killAudio
+          payload:
+            event: mark
+            name: p2
+            state: cleared
+    vadEvent:
+      name: vadEvent
+      title: vad event (text frame)
+      summary: Engine to app. Engine VAD events, in order with the utterances.
+      description: |
+        `ms` is stream audio time in milliseconds, counted from the start of the stream or the last
+        `reset` of the VAD control.
+
+        * `speechStart`: speech confirmed after `startMs` of voiced audio; `ms` is the time of the
+          first voiced chunk of that run.
+        * `speaking`: sent every `progressMs` of voiced audio while in speech; `ms` is the voiced
+          milliseconds since the speech began, the confirming run included.
+        * `speechEnd`: the utterance ended. `reason` is `silence` (`endSilenceMs` of unvoiced audio) or
+          `max` (`maxUtteranceMs` reached, pre-roll included); `ms` is the time when the end was
+          detected, `durationMs` the length of the clip, `bytes` its size. Exactly one `utterance` binary
+          message follows at once, with nothing in between.
+
+        After `speechEnd` the detector goes back to idle and keeps listening.
+      payload:
+        $ref: '#/components/schemas/vadEvent'
+      examples:
+        - name: speech start
+          payload:
+            event: vad
+            type: speechStart
+            ms: 1280
+        - name: speaking
+          payload:
+            event: vad
+            type: speaking
+            ms: 288
+        - name: speech end
+          payload:
+            event: vad
+            type: speechEnd
+            reason: silence
+            ms: 3520
+            durationMs: 2240
+            bytes: 71680
+    utterance:
+      name: utterance
+      title: Utterance (binary message)
+      summary: Engine to app. One clip, right after its speechEnd.
+      description: |
+        L16 LE mono 16 kHz: the pre-roll (`preRollMs`, zero-padded at the start of the stream or
+        after a reset), the speech, and `trailingMs` of the ending silence (all of it when the
+        reason is `max`). The size is the `bytes` of the `speechEnd` before it. At most 30 s,
+        960000 bytes.
+      contentType: application/octet-stream
+      payload:
+        type: string
+        format: binary
+      examples:
+        - name: 2.24 s clip
+          payload: '<71680 bytes: 35840 int16 little-endian samples at 16000 Hz>'
     forkMetadata:
       name: forkMetadata
       title: Fork metadata (text frame)
@@ -237,7 +439,47 @@ components:
         to: {type: string}
         sampleRate: {type: integer}
         metadata: {type: object}
+        capabilities:
+          type: object
+          required: [vad, marks, maxBufferMs]
+          properties:
+            vad: {type: boolean}
+            marks: {type: boolean}
+            maxBufferMs: {type: integer}
       additionalProperties: true
+    mark:
+      type: object
+      required: [type, name]
+      properties:
+        type: {const: mark}
+        name: {type: string, minLength: 1, maxLength: 64}
+    vadControl:
+      type: object
+      required: [type]
+      properties:
+        type: {const: vad}
+        armed: {type: boolean}
+        reset: {type: boolean}
+        endSilenceMs: {type: integer, description: 0 or 32..=10000}
+        maxUtteranceMs: {type: integer, description: 500..=30000 and above the per-call preRollMs}
+        trailingMs: {type: integer, description: 0..=endSilenceMs}
+    markEvent:
+      type: object
+      required: [event, name, state]
+      properties:
+        event: {const: mark}
+        name: {type: string}
+        state: {enum: [played, cleared]}
+    vadEvent:
+      type: object
+      required: [event, type, ms]
+      properties:
+        event: {const: vad}
+        type: {enum: [speechStart, speaking, speechEnd]}
+        ms: {type: integer}
+        reason: {enum: [silence, max]}
+        durationMs: {type: integer}
+        bytes: {type: integer}
     dtmf:
       type: object
       required: [event, dtmf, duration]

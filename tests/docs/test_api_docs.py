@@ -94,10 +94,12 @@ class AsyncApiDocs(unittest.TestCase):
         for required in ("session:new", "verb:hook", "ack", "call:status"):
             self.assertIn(required, types)
         media = load(MEDIA)
+        # Engine events carry `event` (and for vad their own `type`, a subtype); the rest are app messages.
         mtypes = {p["type"] for m in messages(media).values() for p in examples_of(m)
-                  if isinstance(p, dict) and "type" in p}
+                  if isinstance(p, dict) and "type" in p and "event" not in p}
         self.assertLessEqual(mtypes, string_literals(ROOT / "crates/engine-stream/src"))
         self.assertIn("killAudio", mtypes)
+        self.assertLessEqual({"mark", "vad"}, mtypes)
 
     def test_envelope_examples(self):
         for m in messages(load(CALL_APP)).values():
@@ -111,6 +113,30 @@ class AsyncApiDocs(unittest.TestCase):
         dtmf = [p for m in messages(load(MEDIA)).values() for p in examples_of(m)
                 if isinstance(p, dict) and p.get("event") == "dtmf"]
         self.assertTrue(dtmf)
+
+    def test_listen_vad_and_marks_messages(self):
+        msgs = messages(load(MEDIA))
+        for name in ("mark", "vadControl", "markEvent", "vadEvent", "utterance"):
+            self.assertIn(name, msgs)
+            self.assertIn(f"#/components/messages/{name}",
+                          [r["$ref"] for r in load(MEDIA)["channels"]["listen"]["messages"].values()])
+        ev = {p["type"]: p for p in examples_of(msgs["vadEvent"])}
+        self.assertEqual(set(ev), {"speechStart", "speaking", "speechEnd"})
+        self.assertEqual(set(ev["speechEnd"]), {"event", "type", "reason", "ms", "durationMs", "bytes"})
+        self.assertEqual(ev["speechEnd"]["bytes"], ev["speechEnd"]["durationMs"] * 32)
+        self.assertEqual({p["state"] for p in examples_of(msgs["markEvent"])}, {"played", "cleared"})
+        caps = [p["capabilities"] for p in examples_of(msgs["listenMetadata"]) if "capabilities" in p]
+        self.assertEqual(set(caps[0]), {"vad", "marks", "maxBufferMs"})
+
+    def test_listen_vad_fields_match_engine(self):
+        # Every vad field and bound the docs name must exist in the engine's parser.
+        src = (ROOT / "crates/engine-calls/src/actions.rs").read_text()
+        text = re.sub(r"\s+", " ", CALL_APP.read_text())
+        for f in ("enabled", "threshold", "startMs", "endSilenceMs", "preRollMs",
+                  "maxUtteranceMs", "trailingMs", "progressMs"):
+            self.assertIn(f'"vad.{f}"', src)
+            self.assertIn(f"| `{f}` |", text)
+        self.assertIn("maxBufferMs", src)
 
     def test_fork_metadata_example_keys(self):
         ex = examples_of(messages(load(MEDIA))["forkMetadata"])[0]

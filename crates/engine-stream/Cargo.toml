@@ -16,3 +16,4 @@ tracing.workspace = true
 url.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
+engine-vad.workspace = true

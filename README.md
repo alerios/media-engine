@@ -56,6 +56,7 @@ videos, stereo audio, decision probabilities, SIP ladders and timings. The page 
 |---|---|
 | **Call apps** | Call-app protocol (jambonz-compatible): `answer`, `listen`, `hangup`, `pause`, `redirect`; number-to-app routing |
 | **Audio stream** | Two-way L16 at 16 kHz over WebSocket, barge-in with `killAudio`, DTMF events, 2 s playout buffer |
+| **Engine VAD and paced playout (opt-in)** | Per `listen`: Silero VAD in the engine (speech events and one clip per utterance instead of a continuous stream) and whole-prompt playout with `mark` events; the app asks, the engine states what it offers |
 | **Telephony** | SIP over UDP and TCP, PCMU and PCMA, hold and resume, session timers, late offer, RFC 4733 DTMF |
 | **Media forks** | Anchored calls; read-only forks over SIP dial-in (signed short-lived tokens) or WebSocket; caller and handler as two streams or one mix |
 | **Handover** | A SIP re-INVITE moves the far side of an anchored call; the caller's leg and the forks keep running |

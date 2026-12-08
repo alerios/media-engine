@@ -33,7 +33,8 @@ contents of the `.asyncapi.yaml` file. There is no generated HTML in this reposi
   `session:new` (ack within `APP_ACK_TIMEOUT_MS`, default 4000 ms, max 4500 ms) and `verb:hook` (ack within 5 s), `ack`, `call:status`, `command`
   and the error message.
 * `media-stream.asyncapi.yaml`: channel `listen` (two-way: metadata frame, L16 audio both ways,
-  DTMF text frames, `killAudio`) and channel `fork` (one-way: metadata frame, then L16 20 ms
+  DTMF text frames, `killAudio`; opt-in engine VAD events with one clip per utterance, `mark` and `vad` controls,
+  `capabilities` in the first frame) and channel `fork` (one-way: metadata frame, then L16 20 ms
   frames, mono or dual).
 
 ## SIP headers

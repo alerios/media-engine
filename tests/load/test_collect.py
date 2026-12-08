@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,7 +39,7 @@ PIDSTAT = """Linux 7.0 (host) \t11/30/26 \t_x86_64_\t(14 CPU)
 
 def good_row():
     return {"booked_pct": 100.0, "sip_rejects": 0.0, "playout_dropped": 0.0, "rtp_in_per_call": 336.0, "decide_p95_ms": 100.0,
-            "cpu": {"call-engine": {"p95": 10.0}}}
+            "cores": 12, "cpu": {"call-engine": {"p95": 10.0}}}
 
 
 class Percentile(unittest.TestCase):
@@ -104,8 +105,34 @@ class Judge(unittest.TestCase):
             self.assertFalse(ok, key)
             self.assertEqual(len(why), 1)
         r = good_row()
-        r["cpu"]["call-engine"]["p95"] = 70.0
+        r["cpu"]["call-engine"]["p95"] = 840.0     # 70% of 12 cores
         self.assertFalse(collect.judge(r)[0])
+
+    def test_engine_cpu_limit_is_70pct_of_box(self):
+        r = good_row()                              # meta cores 12 -> limit 840 %
+        r["cpu"]["call-engine"]["p95"] = 839.0
+        self.assertTrue(collect.judge(r)[0])
+        r["cpu"]["call-engine"]["p95"] = 840.0
+        ok, why = collect.judge(r)
+        self.assertFalse(ok)
+        self.assertEqual(why, ["call-engine CPU 840% >= 70% of 12 cores (840%)"])
+
+    def test_engine_cpu_limit_defaults_to_cpu_count(self):
+        # no `cores` key in meta.json: build_row takes os.cpu_count() (patched to 4 -> limit 280 %)
+        for cpu, passes in ((279.0, True), (280.0, False)):
+            with tempfile.TemporaryDirectory() as t, unittest.mock.patch("os.cpu_count", return_value=4):
+                d = Path(t) / "step-1"
+                (d / "metrics").mkdir(parents=True)
+                (d / "calls").mkdir()
+                (d / "meta.json").write_text(json.dumps({"concurrency": 1, "rate": 1, "calls_expected": 3, "sipp_rc": 0}))
+                (d / "procs.tsv").write_text("call-engine\t21\n")
+                times = ["10:00:01", "10:00:02", "10:00:03"]
+                (d / "pidstat.txt").write_text(pidstat_lines([(tm, 21, cpu, 1000, "call-engine") for tm in times]))
+                row = collect.build_row(d)
+            self.assertEqual(row["cores"], 4)
+            self.assertEqual(row["cpu"]["call-engine"]["p95"], cpu)
+            cpu_reasons = [w for w in row["fail_reasons"] if w.startswith("call-engine CPU")]
+            self.assertEqual(not cpu_reasons, passes, cpu)
 
     def test_boundaries_pass(self):
         r = good_row()
@@ -117,6 +144,20 @@ class Judge(unittest.TestCase):
         r["decide_p95_ms"] = 1000.0
         self.assertFalse(collect.judge(r, 1)[0])
         self.assertTrue(collect.judge(r, 2)[0])
+
+    def test_vad_counters_zero_pass_any_increase_fails(self):
+        r = good_row()
+        r.update({"vad_chunks_skipped": 0.0, "vad_queue_overflow": 0.0, "vad_errors": 0.0})
+        self.assertEqual(collect.judge(r), (True, []))
+        for key, metric in (("vad_chunks_skipped", "vad_chunks_skipped_total"),
+                            ("vad_queue_overflow", "vad_queue_overflow_total"), ("vad_errors", "vad_errors_total")):
+            r = good_row()
+            r[key] = 3.0
+            ok, why = collect.judge(r)
+            self.assertFalse(ok, key)
+            self.assertEqual(why, [f"{metric} +3"])
+            r[key] = None                          # failed scrape
+            self.assertEqual(collect.judge(r)[1], [f"{metric}: no data"])
 
     def test_missing_data_fails_closed(self):
         r = {"cpu": {}}
@@ -189,6 +230,29 @@ class EndToEnd(unittest.TestCase):
             (d / "metrics" / "call-engine.after.prom").unlink()   # failed scrape: no data, not zero
             self.assertIsNone(collect.build_row(d)["sip_rejects"])
 
+    def test_vad_counters_from_metrics(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 5, ["booked"] * 3)
+            # No VAD metrics at all (VAD off): counted as zero, the step passes.
+            row = collect.build_row(d)
+            self.assertEqual((row["vad_chunks_skipped"], row["vad_queue_overflow"], row["vad_errors"]), (0, 0, 0))
+            self.assertTrue(row["pass"], row["fail_reasons"])
+            self.assertIn("VAD chunks skipped", collect.render_markdown([row]))
+            ce = d / "metrics" / "call-engine"
+            base = Path(f"{ce}.before.prom").read_text()
+            after = Path(f"{ce}.after.prom").read_text()
+            Path(f"{ce}.before.prom").write_text(base + "vad_chunks_skipped_total 5\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
+            Path(f"{ce}.after.prom").write_text(after + "vad_chunks_skipped_total 5\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
+            row = collect.build_row(d)
+            self.assertTrue(row["pass"], row["fail_reasons"])
+            # A skip during the step fails it and shows in the table.
+            Path(f"{ce}.after.prom").write_text(after + "vad_chunks_skipped_total 17\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
+            row = collect.build_row(d)
+            self.assertEqual(row["vad_chunks_skipped"], 12)
+            self.assertFalse(row["pass"])
+            self.assertEqual(row["fail_reasons"], ["vad_chunks_skipped_total +12"])
+            self.assertIn("| 12 |", collect.render_markdown([row]))
+
     def test_empty_and_zero_sample_scrape_is_no_data(self):
         with tempfile.TemporaryDirectory() as t:
             d = self.write_step(t, 5, ["booked"])
@@ -248,6 +312,175 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(collect.main([t]), 2)
+
+
+def pidstat_lines(rows):
+    """rows: [(time, pid, cpu, rss, command)] -> pidstat -h -u -r -l text."""
+    head = "# Time        UID       PID    %usr %system  %guest   %wait    %CPU   CPU  minflt/s  majflt/s     VSZ     RSS   %MEM  Command\n"
+    return head + "".join(
+        f"{t}     1000  {pid:>8}    {cpu/2:.2f}    {cpu/2:.2f}    0.00    0.00  {cpu:6.2f}     3      0.00      0.00  900000  {rss:>7}   0.10  {cmd}\n"
+        for t, pid, cpu, rss, cmd in rows)
+
+
+SPAWN = "/home/u/voice-app/.venv/bin/python -c from multiprocessing.spawn import spawn_main; spawn_main(tracker_fd=5, pipe_handle=7) --multiprocessing-fork"
+
+
+class PerWorker(unittest.TestCase):
+    def write_workers(self, root, before, after, svc="voice-app"):
+        m = Path(root) / "metrics"
+        m.mkdir(parents=True, exist_ok=True)
+        for k, (b, a) in enumerate(zip(before, after)):
+            (m / f"{svc}.{k}.before.prom").write_text(b)
+            (m / f"{svc}.{k}.after.prom").write_text(a)
+
+    def test_sums_per_worker_counters(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.write_workers(t, ['voiceapp_calls_total{reason="booked"} 1\n'] * 3,
+                               ['voiceapp_calls_total{reason="booked"} 4\n', 'voiceapp_calls_total{reason="booked"} 6\n',
+                                'voiceapp_calls_total{reason="booked"} 11\n'])
+            b = collect.load_service_samples(Path(t) / "metrics", "voice-app", "before")
+            a = collect.load_service_samples(Path(t) / "metrics", "voice-app", "after")
+            self.assertEqual(len(a), 3)
+            self.assertEqual(collect.delta(b, a, "voiceapp_calls_total"), 3 + 5 + 10)
+            self.assertFalse(collect.restart_detected(b, a))
+
+    def test_histogram_sums_workers(self):
+        w = 'h_bucket{le="100"} %d\nh_bucket{le="+Inf"} %d\n'
+        b = [collect.parse_prometheus(w % (0, 0))] * 2
+        a = [collect.parse_prometheus(w % (10, 10)), collect.parse_prometheus(w % (0, 10))]
+        self.assertEqual(collect.histogram_quantile(b, a, "h", 0.5), 100.0)
+        self.assertTrue(math.isinf(collect.histogram_quantile(b, a, "h", 0.9)))
+
+    def test_restart_in_one_worker_is_detected(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.write_workers(t, ["c_total 5\n", "c_total 5\n"], ["c_total 9\n", "c_total 1\n"])
+            b = collect.load_service_samples(Path(t) / "metrics", "voice-app", "before")
+            a = collect.load_service_samples(Path(t) / "metrics", "voice-app", "after")
+            self.assertTrue(collect.restart_detected(b, a))
+
+    def test_single_file_still_works(self):
+        with tempfile.TemporaryDirectory() as t:
+            m = Path(t) / "metrics"
+            m.mkdir()
+            (m / "voice-app.before.prom").write_text("c_total 5\n")
+            (m / "voice-app.after.prom").write_text("c_total 8\n")
+            b = collect.load_service_samples(m, "voice-app", "before")
+            a = collect.load_service_samples(m, "voice-app", "after")
+            self.assertEqual((len(b), len(a)), (1, 1))
+            self.assertEqual(collect.delta(b, a, "c_total"), 3)
+            self.assertEqual(collect.load_service_samples(m, "voice-app", "nope"), [])
+            self.assertEqual(collect.load_service_samples(m, "other", "after"), [])
+
+    def test_worker_files_sorted_numerically(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.write_workers(t, [f"c_total {k}\n" for k in range(11)], [f"c_total {k}\n" for k in range(11)])
+            a = collect.load_service_samples(Path(t) / "metrics", "voice-app", "after")
+            self.assertEqual([collect.metric_total(s, "c_total") for s in a], list(range(11)))
+
+    def test_pidstat_sums_worker_cpu(self):
+        txt = pidstat_lines([(t, pid, 50.0, 1000, SPAWN) for t in ("10:00:01", "10:00:02") for pid in (11, 12, 13, 14)]
+                            + [("10:00:01", 99, 7.0, 500, "uvicorn --factory decision_engine.api:app")])
+        # by pid (how load_ladder.sh does it: spawn children's command lines say nothing about voice_app)
+        r = collect.parse_pidstat(txt, {"11": "voice-app", "12": "voice-app", "13": "voice-app", "14": "voice-app", "99": "decision-engine"})
+        self.assertEqual(r["voice-app"]["cpu"], [200.0, 200.0])
+        self.assertEqual(r["voice-app"]["rss_kb"], [4000.0, 4000.0])
+        self.assertEqual(r["decision-engine"]["cpu"], [7.0])
+
+    def test_pidstat_matches_command_pattern(self):
+        txt = pidstat_lines([("10:00:01", 11, 50.0, 1000, "/x/python -m voice_app.serve"),
+                             ("10:00:01", 12, 30.0, 1000, "/x/python -m uvicorn --factory voice_app.app:create_app --port 8100"),
+                             ("10:00:01", 13, 9.0, 1000, "/x/python -m uvicorn --factory decision_engine.api:app")])
+        r = collect.parse_pidstat(txt, {})
+        self.assertEqual(r["voice-app"]["cpu"], [80.0])
+        self.assertNotIn("decision-engine", r)
+
+    def write_step(self, root, n, cpu, workers=None, meta_extra=None, samples=None):
+        d = Path(root) / f"step-{n}"
+        (d / "metrics").mkdir(parents=True)
+        (d / "calls").mkdir()
+        meta = {"concurrency": n, "rate": 1, "calls_expected": 3, "sipp_rc": 0}
+        meta.update(meta_extra or {})
+        (d / "meta.json").write_text(json.dumps(meta))
+        (d / "procs.tsv").write_text("voice-app\t11\nvoice-app\t12\n")
+        times = samples or ["10:00:01", "10:00:02", "10:00:03"]
+        (d / "pidstat.txt").write_text(pidstat_lines([(tm, pid, c, 1000, SPAWN) for tm, c in zip(times, cpu) for pid in (11, 12)]))
+        names = ["voice-app"] if workers is None else [f"voice-app.{k}" for k in range(workers)]
+        for name in names:
+            (d / "metrics" / f"{name}.before.prom").write_text('voiceapp_calls_total{reason="booked"} 0\n')
+            (d / "metrics" / f"{name}.after.prom").write_text('voiceapp_calls_total{reason="booked"} 2\n')
+        return d
+
+    def test_calls_per_core(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 100, [25.0, 25.0, 25.0])      # two pids x 25 % = 50 % of voice-app
+            row = collect.build_row(d)
+            self.assertEqual(row["cpu"]["voice-app"]["mean"], 50.0)
+            self.assertEqual(row["calls_per_voiceapp_core"], 200.0)
+            self.assertEqual(row["voiceapp_workers"], 1)
+            self.assertEqual(row["calls_completed"], 2)
+
+    def test_calls_per_core_uses_held_phase_and_worker_count(self):
+        from datetime import datetime
+        start = datetime(2026, 12, 6, 10, 0, 0).timestamp()   # pidstat started 10:00:00, first report 10:00:01
+        with tempfile.TemporaryDirectory() as t:
+            # samples 1..5 s after start; held window 2..3 s (inclusive) = the two 50+50 % samples
+            d = self.write_step(t, 100, [5.0, 50.0, 50.0, 5.0, 5.0], workers=3,
+                                meta_extra={"held_start_s": 2, "held_end_s": 3, "pidstat_interval_s": 1, "pidstat_start_epoch": start},
+                                samples=["10:00:01", "10:00:02", "10:00:03", "10:00:04", "10:00:05"])
+            row = collect.build_row(d)
+            self.assertEqual(row["voiceapp_workers"], 3)
+            self.assertEqual(row["calls_completed"], 6)
+            self.assertEqual(row["voiceapp_cpu_held_mean"], 100.0)
+            self.assertEqual(row["calls_per_voiceapp_core"], 100.0)
+
+    def test_held_window_without_start_epoch_offsets_one_interval(self):
+        with tempfile.TemporaryDirectory() as t:
+            # no Time-based start: sample i is (i+1) s after start, so 2..3 s = samples 1 and 2
+            d = self.write_step(t, 100, [5.0, 50.0, 50.0, 5.0], meta_extra={"held_start_s": 2, "held_end_s": 3, "pidstat_interval_s": 1})
+            self.assertEqual(collect.build_row(d)["voiceapp_cpu_held_mean"], 100.0)
+
+    def test_incomplete_samples_are_dropped_and_counted(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 100, [25.0, 25.0, 25.0])
+            lines = (d / "pidstat.txt").read_text().splitlines(keepends=True)
+            kept = [ln for ln in lines if not (ln.startswith("10:00:02") and " 12 " in ln)]   # worker pid 12 missing at 10:00:02
+            self.assertEqual(len(kept), len(lines) - 1)
+            (d / "pidstat.txt").write_text("".join(kept))
+            row = collect.build_row(d)
+            self.assertEqual(row["cpu_samples_incomplete"], 1)
+            self.assertEqual(row["voiceapp_cpu_held_mean"], 50.0)    # the 25 % half-sample is not averaged in
+            self.assertEqual(row["calls_per_voiceapp_core"], 200.0)
+            self.assertIn("incomplete CPU samples", collect.render_markdown([row]))
+            ok = collect.build_row(self.write_step(Path(t) / "ok", 100, [25.0] * 3))
+            self.assertEqual(ok["cpu_samples_incomplete"], 0)
+
+    def test_held_window_without_samples_is_no_data(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 100, [50.0] * 3, meta_extra={"held_start_s": 20, "held_end_s": 30, "pidstat_interval_s": 1})
+            row = collect.build_row(d)
+            self.assertIsNone(row["calls_per_voiceapp_core"])
+
+    def test_no_cpu_data_gives_none_and_renders(self):
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "step-5").mkdir()
+            row = collect.build_row(Path(t) / "step-5")
+            self.assertIsNone(row["calls_per_voiceapp_core"])
+            self.assertIn("calls / voice-app core", collect.render_markdown([row]))
+
+    def test_restart_in_one_worker_fails_row(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 10, [10.0] * 3, workers=2)
+            (d / "metrics" / "voice-app.0.before.prom").write_text("c_total 9\n")
+            (d / "metrics" / "voice-app.0.after.prom").write_text("c_total 1\n")
+            row = collect.build_row(d)
+            self.assertEqual(row["restarted"], ["voice-app"])
+            self.assertFalse(row["pass"])
+
+    def test_missing_worker_scrape_is_no_data(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write_step(t, 10, [10.0] * 3, workers=3)
+            (d / "metrics" / "voice-app.2.after.prom").unlink()     # failed scrape of worker 2
+            self.assertIsNone(collect.build_row(d)["calls_completed"])
 
 
 LIB = Path(__file__).resolve().parent / "sipp_ssh.sh"

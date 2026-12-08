@@ -1,18 +1,22 @@
 //! Listen stream client: a WebSocket to the application (call-app media socket, jambonz-compatible).
 //!
 //! * First frame: text JSON metadata (see [`ListenConfig::metadata`]).
-//! * Engine -> app: binary L16 little-endian mono frames, DTMF as text JSON.
+//! * Engine -> app: binary L16 little-endian mono frames, DTMF, mark and VAD events as text JSON.
+//!   Writer priority: DTMF, then the ordered event queue (events and `speechEnd` + utterance
+//!   pairs, bounded and never dropped), then audio.
 //! * App -> engine: binary L16 audio of any size (re-chunked into 20 ms frames into a
-//!   bounded [`Playout`]) and text `{"type":"killAudio"}` which flushes playout.
+//!   bounded [`Playout`]) and text `killAudio` (flushes playout, reports cleared marks),
+//!   `mark` and `vad` controls.
 //!
 //! Only plain `ws://` is supported until EN5; `wss://` is rejected with an error.
 //! URLs (which may carry tokens) are never logged; only `host:port`.
 
 use crate::playout::Playout;
 use anyhow::{Context, Result, bail};
+use engine_vad::{VadParams, VadUpdate};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc, watch};
@@ -23,9 +27,11 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use url::Url;
 
-const PLAYOUT_MAX_MS: u32 = 2000;
 const OUTBOUND_QUEUE: usize = 256; // ~5 s of 20 ms frames
 const DTMF_QUEUE: usize = 32;
+const EVENT_QUEUE: usize = 64;
+const MAX_MARK_NAME: usize = 64;
+const EVENT_OVERFLOW_REASON: &str = "event queue overflow: the application stopped reading";
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A single send to the application that takes longer than this closes the stream: a peer that
@@ -45,6 +51,99 @@ pub struct ListenConfig {
     /// empty strings) and optionally the application's `metadata` object (default `{}`).
     /// A non-object value is sent as the `metadata` field.
     pub metadata: serde_json::Value,
+    /// Per-call playout cap in ms (2000 when the app did not ask for more).
+    pub max_buffer_ms: u32,
+    /// Inserted into the first frame as `"capabilities"` when `Some`.
+    pub capabilities: Option<serde_json::Value>,
+    /// The VAD params the call started with. `Some` means engine VAD is on for this stream:
+    /// `{"type":"vad"}` controls are then parsed, validated against these params (kept up to
+    /// date with every accepted update) and forwarded to [`ListenStream::vad_updates`].
+    pub vad_params: Option<VadParams>,
+}
+
+enum Event {
+    Text(String),
+    /// A `speechEnd` text and its binary, written back to back.
+    Utterance(String, Vec<u8>),
+}
+
+/// The ordered, bounded, never-dropping queue of text events and utterances.
+struct Events {
+    q: Mutex<VecDeque<Event>>,
+    wake: Arc<Notify>,
+    overflows: AtomicU64,
+    closed_tx: Arc<watch::Sender<Option<CloseInfo>>>,
+}
+
+impl Events {
+    fn push(&self, e: Event) {
+        if self.closed_tx.borrow().is_some() {
+            return;
+        }
+        let mut q = self.q.lock().unwrap_or_else(|p| p.into_inner());
+        if q.len() >= EVENT_QUEUE {
+            drop(q);
+            let set = self.closed_tx.send_if_modified(|c| {
+                if c.is_none() {
+                    *c = Some(CloseInfo {
+                        reason: EVENT_OVERFLOW_REASON.into(),
+                        code: None,
+                    });
+                    true
+                } else {
+                    false
+                }
+            });
+            if set {
+                self.overflows.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!("event queue full, closing the listen stream");
+            }
+            return;
+        }
+        q.push_back(e);
+        drop(q);
+        self.wake.notify_one();
+    }
+
+    fn text(&self, v: serde_json::Value) {
+        self.push(Event::Text(v.to_string()));
+    }
+
+    fn pop(&self) -> Option<Event> {
+        self.q.lock().unwrap_or_else(|p| p.into_inner()).pop_front()
+    }
+}
+
+fn mark_event(name: &str, state: &str) -> serde_json::Value {
+    serde_json::json!({"event": "mark", "name": name, "state": state})
+}
+
+fn opt_bool(v: &serde_json::Value, k: &str) -> Result<Option<bool>, ()> {
+    match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(b) => b.as_bool().map(Some).ok_or(()),
+    }
+}
+
+fn opt_ms(v: &serde_json::Value, k: &str) -> Result<Option<u32>, ()> {
+    match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(n) => n
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
+fn parse_vad_update(v: &serde_json::Value) -> Result<VadUpdate, ()> {
+    Ok(VadUpdate {
+        armed: opt_bool(v, "armed")?,
+        reset: opt_bool(v, "reset")?.unwrap_or(false),
+        end_silence_ms: opt_ms(v, "endSilenceMs")?,
+        max_utterance_ms: opt_ms(v, "maxUtteranceMs")?,
+        trailing_ms: opt_ms(v, "trailingMs")?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +160,14 @@ pub struct ListenStream {
     dtmf: Arc<Mutex<VecDeque<String>>>,
     wake: Arc<Notify>,
     shutdown: Arc<Notify>,
+    /// Set on drop so the writer stops draining queued events at once.
+    stopping: Arc<AtomicBool>,
     closed_rx: watch::Receiver<Option<CloseInfo>>,
     kill_audio: Arc<AtomicU64>,
+    events: Arc<Events>,
+    vad_rx: mpsc::UnboundedReceiver<VadUpdate>,
+    control_invalid: Arc<AtomicU64>,
+    marks_sent: Arc<AtomicU64>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -114,6 +219,9 @@ fn first_frame(cfg: &ListenConfig) -> String {
     obj.entry("metadata")
         .or_insert_with(|| serde_json::json!({}));
     obj.insert("sampleRate".into(), cfg.sample_rate.into());
+    if let Some(c) = &cfg.capabilities {
+        obj.insert("capabilities".into(), c.clone());
+    }
     serde_json::Value::Object(obj).to_string()
 }
 
@@ -165,26 +273,67 @@ pub async fn connect_with_write_timeout(
         .context("sending listen metadata")?;
 
     let frame_samples = (cfg.sample_rate / 50) as usize;
-    let playout = Arc::new(Playout::new(PLAYOUT_MAX_MS, frame_samples));
+    let playout = Arc::new(Playout::new(cfg.max_buffer_ms, frame_samples));
     let (closed_tx, closed_rx) = watch::channel(None::<CloseInfo>);
     let closed_tx = Arc::new(closed_tx);
     let (tx, mut rx) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
 
     let dtmf: Arc<Mutex<VecDeque<String>>> = Arc::default();
     let wake = Arc::new(Notify::new());
+    let events = Arc::new(Events {
+        q: Mutex::default(),
+        wake: wake.clone(),
+        overflows: AtomicU64::new(0),
+        closed_tx: closed_tx.clone(),
+    });
     let shutdown = Arc::new(Notify::new());
+    let stopping = Arc::new(AtomicBool::new(false));
+    let w_stopping = stopping.clone();
 
     // Writer: DTMF first (priority), then audio; on shutdown/teardown sends Close(1000).
     let mut w_closed = closed_rx.clone();
     let w_closed_tx = closed_tx.clone();
     let (w_dtmf, w_wake, w_shutdown) = (dtmf.clone(), wake.clone(), shutdown.clone());
+    let w_events = events.clone();
     let writer = tokio::spawn(async move {
         let mut graceful = true;
         'run: loop {
+            // Priority: DTMF, then the ordered event queue, then audio.
             loop {
+                if w_closed.borrow().is_some() {
+                    graceful = false;
+                    break 'run;
+                }
+                // Dropped: do not keep sending up to 64 queued events; go straight to Close.
+                if w_stopping.load(Ordering::Acquire) {
+                    break 'run;
+                }
                 let next = w_dtmf.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
-                let Some(d) = next else { break };
-                if !send_bounded(&mut sink, Message::text(d), write_timeout, &w_closed_tx).await {
+                if let Some(d) = next {
+                    if !send_bounded(&mut sink, Message::text(d), write_timeout, &w_closed_tx).await
+                    {
+                        graceful = false;
+                        break 'run;
+                    }
+                    continue;
+                }
+                let Some(e) = w_events.pop() else { break };
+                let (text, bin) = match e {
+                    Event::Text(t) => (t, None),
+                    Event::Utterance(t, b) => (t, Some(b)),
+                };
+                let mut ok =
+                    send_bounded(&mut sink, Message::text(text), write_timeout, &w_closed_tx).await;
+                if ok && let Some(b) = bin {
+                    ok = send_bounded(
+                        &mut sink,
+                        Message::Binary(b.into()),
+                        write_timeout,
+                        &w_closed_tx,
+                    )
+                    .await;
+                }
+                if !ok {
                     graceful = false;
                     break 'run;
                 }
@@ -215,6 +364,12 @@ pub async fn connect_with_write_timeout(
 
     let kill_audio = Arc::new(AtomicU64::new(0));
     let r_kill = kill_audio.clone();
+    let control_invalid = Arc::new(AtomicU64::new(0));
+    let marks_sent = Arc::new(AtomicU64::new(0));
+    let (vad_tx, vad_rx) = mpsc::unbounded_channel::<VadUpdate>();
+    let (r_events, r_invalid, r_marks) =
+        (events.clone(), control_invalid.clone(), marks_sent.clone());
+    let mut vad_current = cfg.vad_params.clone();
     // Reader: audio -> playout, killAudio -> flush, close/error -> CloseInfo.
     let r_playout = playout.clone();
     let bidirectional = cfg.bidirectional;
@@ -234,19 +389,56 @@ pub async fn connect_with_write_timeout(
                     }
                 }
                 Some(Ok(Message::Text(t))) => {
-                    let kill = serde_json::from_str::<serde_json::Value>(t.as_str())
-                        .ok()
-                        .and_then(|v| {
-                            v.get("type")
-                                .and_then(|t| t.as_str())
-                                .map(|s| s == "killAudio")
-                        })
-                        .unwrap_or(false);
-                    if kill {
-                        r_kill.fetch_add(1, Ordering::Relaxed);
-                        r_playout.flush();
-                    } else {
-                        tracing::debug!(len = t.len(), "ignoring listen text frame");
+                    let v = serde_json::from_str::<serde_json::Value>(t.as_str()).ok();
+                    let kind = v.as_ref().and_then(|v| v.get("type")?.as_str());
+                    match (kind, v.as_ref()) {
+                        (Some("killAudio"), _) => {
+                            r_kill.fetch_add(1, Ordering::Relaxed);
+                            r_playout.flush_notify(|names| {
+                                for n in names {
+                                    r_events.text(mark_event(n, "cleared"));
+                                }
+                            });
+                        }
+                        (Some("mark"), Some(v)) => {
+                            let name = v
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .filter(|n| !n.is_empty() && n.chars().count() <= MAX_MARK_NAME);
+                            match name {
+                                Some(n) if bidirectional && r_playout.mark(n.to_string()) => {
+                                    r_marks.fetch_add(1, Ordering::Relaxed);
+                                }
+                                _ => {
+                                    r_invalid.fetch_add(1, Ordering::Relaxed);
+                                    tracing::debug!("invalid mark control");
+                                }
+                            }
+                        }
+                        (Some("vad"), Some(v)) => {
+                            // Ignored (not counted) when engine VAD is off for this stream.
+                            if let Some(cur) = vad_current.as_mut() {
+                                let ok = parse_vad_update(v)
+                                    .ok()
+                                    .filter(|u| engine_vad::validate_update(u, cur).is_ok());
+                                match ok {
+                                    Some(u) => {
+                                        *cur = engine_vad::merge_update(cur, &u);
+                                        let _ = vad_tx.send(u);
+                                    }
+                                    None => {
+                                        r_invalid.fetch_add(1, Ordering::Relaxed);
+                                        tracing::debug!("invalid vad control");
+                                    }
+                                }
+                            } else {
+                                tracing::debug!("ignoring vad control: engine vad is off");
+                            }
+                        }
+                        _ => {
+                            r_invalid.fetch_add(1, Ordering::Relaxed);
+                            tracing::debug!(len = t.len(), "ignoring listen text frame");
+                        }
                     }
                 }
                 Some(Ok(Message::Close(f))) => {
@@ -293,8 +485,13 @@ pub async fn connect_with_write_timeout(
         dtmf,
         wake,
         shutdown,
+        stopping,
         closed_rx,
         kill_audio,
+        events,
+        vad_rx,
+        control_invalid,
+        marks_sent,
         tasks: vec![reader, writer],
     })
 }
@@ -334,9 +531,53 @@ impl ListenStream {
         }
     }
 
-    /// Next 20 ms frame from the application, or `None` when the buffer is empty.
+    /// A text event (VAD, mark) on the ordered events queue (bounded at 64, never dropped; a
+    /// full queue closes the stream, see [`Self::event_overflows`]).
+    pub fn send_event(&self, v: serde_json::Value) {
+        self.events.text(v);
+    }
+
+    /// A `speechEnd` text and its binary utterance (L16 LE) as ONE queue item: the writer sends
+    /// them back to back.
+    pub fn send_utterance(&self, end: serde_json::Value, pcm: &[i16]) {
+        let mut buf = Vec::with_capacity(pcm.len() * 2);
+        for s in pcm {
+            buf.extend_from_slice(&s.to_le_bytes());
+        }
+        self.events.push(Event::Utterance(end.to_string(), buf));
+    }
+
+    /// Next 20 ms frame from the application, or `None` when the buffer is empty. Every mark
+    /// reached by this tick is reported `played` on the events queue.
     pub fn next_playout(&self) -> Option<Vec<i16>> {
-        self.playout.pop()
+        // Events are queued under the playout lock so a concurrent killAudio cannot emit
+        // `cleared` for a later mark ahead of `played` for an earlier one.
+        self.playout.pop_notify(|names| {
+            for n in names {
+                self.events.text(mark_event(n, "played"));
+            }
+        })
+    }
+
+    /// Parsed, validated `{"type":"vad"}` messages (only when the stream was started with
+    /// `vad_params`).
+    pub fn vad_updates(&mut self) -> &mut mpsc::UnboundedReceiver<VadUpdate> {
+        &mut self.vad_rx
+    }
+
+    /// Control messages rejected (bad mark, bad vad numbers, unknown or unparsable text).
+    pub fn control_invalid(&self) -> u64 {
+        self.control_invalid.load(Ordering::Relaxed)
+    }
+
+    /// Marks accepted from the application.
+    pub fn marks_sent(&self) -> u64 {
+        self.marks_sent.load(Ordering::Relaxed)
+    }
+
+    /// Times the events queue overflowed (the stream is closed on the first).
+    pub fn event_overflows(&self) -> u64 {
+        self.events.overflows.load(Ordering::Relaxed)
     }
 
     /// Resolves with the close reason (every call after the close resolves immediately).
@@ -372,6 +613,7 @@ impl Drop for ListenStream {
     fn drop(&mut self) {
         // Best effort: the writer sends Close(1000) (bounded by CLOSE_GRACE) and exits on
         // its own; the reader is aborted immediately.
+        self.stopping.store(true, Ordering::Release);
         self.shutdown.notify_one();
         if let Some(reader) = self.tasks.first() {
             reader.abort();

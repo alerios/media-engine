@@ -200,8 +200,30 @@ components:
         `listen` needs `url` (`ws://`; `wss://` is not supported yet) and a non-zero `sampleRate`
         (default 8000; a multiple of 50 up to 96000 so a frame is 20 ms; 16000 for most speech
         pipelines). Other `listen` fields: `bidirectionalAudio`
-        (`{enabled, streaming, sampleRate}`), `passDtmf` (default false), `actionHook`,
-        `metadata` (object whose fields are merged into the first media-stream frame).
+        (`{enabled, streaming, sampleRate, maxBufferMs}`), `passDtmf` (default false), `actionHook`,
+        `metadata` (object whose fields are merged into the first media-stream frame), and `vad`.
+
+        Two opt-in fields change the media stream (see `media-stream.asyncapi.yaml`); without them it is
+        unchanged. `bidirectionalAudio.maxBufferMs` (2000..=60000, default 2000) is the per-call
+        playout cap, so the app can send a whole prompt and wait for a `mark`; it applies when
+        `bidirectionalAudio.enabled` is true. `vad` asks for engine VAD: the app gets speech events and
+        one binary clip per utterance instead of continuous audio. It needs `sampleRate` 16000 and
+        every field is optional:
+
+        | `vad` field | Default | Valid | Meaning |
+        |---|---|---|---|
+        | `enabled` | false | boolean | Ask for engine VAD (`false` is a plain listen) |
+        | `threshold` | 0.5 | above 0, below 1 | Silero probability at or above which a 32 ms chunk is voiced |
+        | `startMs` | 200 | 32..=2000 | Voiced run that confirms speech start |
+        | `endSilenceMs` | 600 | 0 or 32..=10000 | Unvoiced run that ends the utterance; 0 = only `maxUtteranceMs` ends it |
+        | `preRollMs` | 300 | 0..=1000 | Audio kept before the confirmed start |
+        | `maxUtteranceMs` | 12000 | 500..=30000, above `preRollMs` | Utterance cap, pre-roll included |
+        | `trailingMs` | `endSilenceMs` | 0..=`endSilenceMs` | Ending silence kept in the clip |
+        | `progressMs` | 96 | 32..=1000 | Interval of `speaking` events while speech continues |
+
+        Times are applied in whole 32 ms chunks. A wrongly typed or out-of-range `maxBufferMs` or `vad` value, or
+        `vad.enabled` with a `sampleRate` other than 16000, is an invalid `listen`. If the engine has no VAD
+        model the `listen` is still accepted: the first media-stream frame says `capabilities.vad: false`.
         An invalid first `listen` rejects the call with 480 and a `jambonz:error`.
         An ack whose `msgid` matches no pending request is ignored.
       payload:
@@ -223,6 +245,23 @@ components:
                 actionHook: voicejev
                 metadata:
                   dialogue: x
+        - name: listen with engine VAD and a whole-prompt playout buffer
+          payload:
+            type: ack
+            msgid: 5e1a9b34-72c8-4d0f-8a56-c3b7f0e24d19
+            data:
+              - verb: listen
+                url: ws://app.example.com:8100/media/TOKEN
+                sampleRate: 16000
+                bidirectionalAudio:
+                  enabled: true
+                  streaming: true
+                  sampleRate: 16000
+                  maxBufferMs: 60000
+                vad:
+                  enabled: true
+                  endSilenceMs: 600
+                  maxUtteranceMs: 12000
         - name: hang up
           payload:
             type: ack
