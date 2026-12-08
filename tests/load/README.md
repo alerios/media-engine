@@ -1,0 +1,73 @@
+# tests/load: load ladder, outbound driver, multi-box runs
+
+Generic tooling; nothing here names an account, host or company. Python tests: `python3 -I -m unittest discover -s tests/load -p test_collect.py`.
+
+## Pieces
+
+| File | What it does |
+|---|---|
+| `load_ladder.sh` | Inbound ladder: SIPp `-l N -r max(N/10,1) -m 3N` per step, metrics before/after, pidstat, call logs, then `collect.py`. |
+| `collect.py` | Judges each `step-<N>` directory and writes `summary.{md,json}`. |
+| `outbound_uas.sh` | Starts the called parties (SIPp UAS, one process per clip per host) and writes the targets file. |
+| `outbound_driver.py` | Keeps C outbound calls up through `POST /v1/calls` at <= R calls/s. |
+| `sipp_ssh.sh` | Sourced helpers: pluggable remote command, splitting N over G generators, ssh sipp for one host. |
+| `../sipp/uas_callee.xml` | The called party scenario (`@PCAP@`, `@ANSWER_MS@`, `@BYE_WAIT_MS@`). |
+
+## Several load generators (inbound)
+
+```
+SIPP_HOSTS="gen1 gen2 gen3 gen4" SIPP_LOCAL_IPS="<ip1> <ip2> <ip3> <ip4>" \
+SIPP_REMOTE_DIR=/opt/media-engine SIPP_TARGET=<engine-ip>:5060 LOAD_REMOTE_CMD="my-run-on" \
+  bash tests/load/load_ladder.sh --no-stack --profile aws provider 100 250 500
+```
+
+N, the rate and 3N are split over the hosts (remainder to the first ones, at least 1 call/s each); one sipp per host runs
+in parallel, with Call-IDs `<run>h<i>-...`. `LOAD_REMOTE_CMD` is any command taking `<host> '<shell command>'` (default
+`ssh -o BatchMode=yes -o ConnectTimeout=10 --`, so an SSM wrapper script works too). The scenario XML travels inside the
+command; the generators need sipp with pcap support, CAP_NET_RAW and a checkout of this repo (the pcaps).
+`LOAD_REMOTE_ECHO=1` prints the commands instead of running them.
+
+## Outbound (called parties and driver)
+
+```
+UAS_HOSTS="gen1,<ip1> gen2,<ip2>" UAS_REMOTE_DIR=/opt/media-engine LOAD_REMOTE_CMD="my-run-on" \
+  bash tests/load/outbound_uas.sh start --targets-file targets.txt
+CALLS_API_TOKEN=... python3 -I tests/load/outbound_driver.py --targets targets.txt --calls 500 --rate 35 \
+  --duration 600 --out results/step-1/outbound.jsonl
+bash tests/load/outbound_uas.sh stop
+```
+
+- Clips: `person` (person.wav + 10 s silence + yes-book-it.wav), `voicemail`, `voicemail-after-ringtone`, `screener` (the
+  clip, then silence). Pcaps are in `tests/sipp/pcap` (see its README); ports are `UAS_BASE_PORT` + 0..3.
+- `targets.txt` is `<scenario> sip:callee@<address>:<port>` per line, rotated in order: the file sets the clip mix and the
+  spread over hosts. Engine side, direct mode needs `OUTBOUND_TO_ALLOW` to cover the UAS addresses (no proxy); set
+  `OUTBOUND_MAX_CONCURRENT` / `OUTBOUND_CPS` above the driver's C and R.
+- The token is read from the environment variable named by `--token-env` (default `CALLS_API_TOKEN`) and never printed.
+- A mixed ladder step: `STEP_HOOK_BG='python3 -I tests/load/outbound_driver.py ... --out "$STEP_DIR/outbound.jsonl" --duration 60'`
+  runs the driver during every step (STEP_DIR and STEP_N are exported to it).
+
+## collect.py
+
+```
+python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-cores N] [--app-cores N]
+         [--decide-p95-ms X] [--first-prompt-p95-ms X] [--no-write] <results_dir>
+```
+
+- **Expected outcomes per scenario**: inbound (yes-book-it) -> `booked`; outbound `person` -> `booked`, `voicemail` and
+  `voicemail-after-ringtone` -> `voicemail_left`, `screener` -> `screened`. Each scenario needs >= 99% of its started
+  calls to end that way. Outbound calls are tied to their scenario by `step-<N>/outbound.jsonl` (the driver's `--out`)
+  matching the call log's `engineCallId`; every other call log is `inbound`. Refused attempts (429) are not started calls.
+- **Profiles**: `local` keeps today's values (speech end -> decision p95 < 0.8 s, `--pass 2`: 1.5 s; no first-prompt or app
+  CPU rule). `aws`: decision p95 <= 1.5 s, first prompt p95 <= 1 s, app box CPU p95 <= 80% of the box. The two flags
+  override either profile.
+- **CPU as % of the box**: call-engine p95 of the pidstat %CPU (100 = one core) must stay below 70% of the box
+  (`--engine-cores`, else `cores` in meta.json, else this machine's); the app box is voice-app + decision-engine summed per
+  sample, p95 <= 80% of `--app-cores` / `app_cores`. The aws profile fails closed when the app cores are unknown.
+- **Latency metrics** come from the voice-app call logs, for every call and every decision on any path: speech end ->
+  decision (`turns[].timing.speechEndToDecisionMs`) and first prompt (`first_prompt_ms`; voice-app defines it: answer to
+  first bot audio on the person path, greeting end to message start on voicemail). Per scenario p50/p95 are reported.
+- **Several hosts**: besides the files directly in a step dir, `step-<N>/hosts/<name>/{metrics/,procs.tsv,pidstat.txt}`
+  holds one more box each. Service metrics are summed over hosts (like workers); CPU of a process name seen on more than
+  one host comes from the busiest host. `load_ladder.sh` itself scrapes and samples only the host it runs on (plus remote
+  metrics URLs); copy the other boxes' files into `hosts/<name>/` before running `collect.py`.
+- Process names stay `call-engine`, `voice-app`, `decision-engine`.

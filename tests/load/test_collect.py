@@ -726,8 +726,8 @@ class OutboundDriver(unittest.TestCase):
 
     def targets(self, t, lines=None):
         p = Path(t) / "targets.txt"
-        p.write_text("\n".join(lines or ["person sip:callee@10.0.0.1:15200", "voicemail sip:callee@10.0.0.1:15201",
-                                       "# comment", "screener sip:callee@10.0.0.2:15203"]) + "\n")
+        p.write_text("\n".join(lines or ["person sip:callee@192.0.2.1:15200", "voicemail sip:callee@192.0.2.1:15201",
+                                       "# comment", "screener sip:callee@192.0.2.2:15203"]) + "\n")
         return str(p)
 
     def run_main(self, api, t, *extra):
@@ -749,9 +749,9 @@ class OutboundDriver(unittest.TestCase):
         self.assertEqual(len(recs), 9)
         self.assertTrue(all(r["accepted"] and r["callId"] for r in recs))
         self.assertEqual([r["scenario"] for r in recs[:4]], ["person", "voicemail", "screener", "person"])
-        self.assertEqual(recs[0]["to"], "sip:callee@10.0.0.1:15200")
+        self.assertEqual(recs[0]["to"], "sip:callee@192.0.2.1:15200")
         self.assertLessEqual(api.peak, 3)
-        self.assertEqual(api.bodies[0], {"to": "sip:callee@10.0.0.1:15200", "app": "outbound", "timeoutSecs": 30})
+        self.assertEqual(api.bodies[0], {"to": "sip:callee@192.0.2.1:15200", "app": "outbound", "timeoutSecs": 30})
         self.assertEqual(api.auth, {f"Bearer {self.TOKEN}"})
         self.assertEqual(json.loads(stdout)["accepted"], 9)
         self.assertNotIn(self.TOKEN, stdout + stderr + json.dumps(recs))
@@ -860,7 +860,7 @@ class MultiGenerator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             xml = Path(t) / "x.xml"
             xml.write_text("<scenario/>")
-            r = self.bash(f'run_sipp_hosts "g1 g2 g3 g4" "10.0.0.1 10.0.0.2" 10.9.9.9 100 {xml} /srv/me 10.1.1.1:5060 RUN 1000 100 3000 {t}/sipp; echo rc=$?',
+            r = self.bash(f'run_sipp_hosts "g1 g2 g3 g4" "192.0.2.1 192.0.2.2" 192.0.2.98 100 {xml} /srv/me 192.0.2.99:5060 RUN 1000 100 3000 {t}/sipp; echo rc=$?',
                           {"LOAD_REMOTE_ECHO": "1"})
             self.assertIn("rc=0", r.stdout, r.stderr)
             cmds = [(Path(t) / f"sipp.{i}.log").read_text() for i in range(4)]
@@ -871,9 +871,9 @@ class MultiGenerator(unittest.TestCase):
             self.assertIn("-r 25", c)
             self.assertIn("-m 750", c)
             self.assertIn("base64 -d", c)
-        self.assertIn("-i 10.0.0.1 -mi 10.0.0.1", cmds[0])
-        self.assertIn("-i 10.0.0.2 -mi 10.0.0.2", cmds[1])
-        self.assertIn("-i 10.9.9.9 -mi 10.9.9.9", cmds[2])        # no ip given for the third: the default
+        self.assertIn("-i 192.0.2.1 -mi 192.0.2.1", cmds[0])
+        self.assertIn("-i 192.0.2.2 -mi 192.0.2.2", cmds[1])
+        self.assertIn("-i 192.0.2.98 -mi 192.0.2.98", cmds[2])        # no ip given for the third: the default
 
     def test_small_n_gives_every_generator_at_least_one_cps_and_skips_empty_ones(self):
         with tempfile.TemporaryDirectory() as t:
@@ -895,11 +895,11 @@ class OutboundUas(unittest.TestCase):
                               env=dict(os.environ, **(env or {})))
 
     def test_targets_are_host_major_with_one_port_per_clip(self):
-        r = self.run_script("targets", env={"UAS_HOSTS": "u@h1,10.0.0.5 h2", "UAS_BASE_PORT": "16000"})
+        r = self.run_script("targets", env={"UAS_HOSTS": "u@h1,192.0.2.5 h2", "UAS_BASE_PORT": "16000"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), [
-            "person sip:callee@10.0.0.5:16000", "voicemail sip:callee@10.0.0.5:16001",
-            "voicemail-after-ringtone sip:callee@10.0.0.5:16002", "screener sip:callee@10.0.0.5:16003",
+            "person sip:callee@192.0.2.5:16000", "voicemail sip:callee@192.0.2.5:16001",
+            "voicemail-after-ringtone sip:callee@192.0.2.5:16002", "screener sip:callee@192.0.2.5:16003",
             "person sip:callee@h2:16000", "voicemail sip:callee@h2:16001",
             "voicemail-after-ringtone sip:callee@h2:16002", "screener sip:callee@h2:16003"])
         with tempfile.TemporaryDirectory() as t:                    # the driver accepts what the script writes
