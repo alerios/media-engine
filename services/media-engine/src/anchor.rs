@@ -1,4 +1,4 @@
-//! The anchor: one call, two participants, bridged inside call-engine.
+//! The anchor: one call, two participants, bridged inside media-engine.
 //!
 //! The engine answers an inbound leg **B**, originates an outbound leg **C**, and relays the
 //! decoded PCM between them in its own code. B is answered only after C is answered (so the far

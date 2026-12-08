@@ -11,7 +11,7 @@ export SIP_BIND="127.0.0.1:${E2E_SIP_PORT}"
 export SIP_ADVERTISE_IP="127.0.0.1"
 export RTP_PORT_MIN="${RTP_PORT_MIN:-20000}"
 export RTP_PORT_MAX="${RTP_PORT_MAX:-20999}"
-export CALL_ENGINE_HEALTH="127.0.0.1:9001"
+export MEDIA_ENGINE_HEALTH="127.0.0.1:9001"
 export APP_ROUTES='{"*":"ws://127.0.0.1:8091/app"}'
 export ECHO_PUBLIC_HOST="127.0.0.1"
 E2E_TIMEOUT_SECS="${E2E_TIMEOUT_SECS:-1500}"
@@ -48,19 +48,19 @@ fi
 # NO_BUILD=1: use the existing media-engine:dev / media-engine-sipp:dev images (built with `docker build --network host`
 # where the buildkit default network has no DNS).
 if [ "${NO_BUILD:-0}" = 1 ]; then BUILD_FLAG=--no-build; else BUILD_FLAG=--build; timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" build sipp || { fail "build sipp image"; exit 1; }; fi
-timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app call-engine || { fail "compose up"; exit 1; }
+timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app media-engine || { fail "compose up"; exit 1; }
 
 # 2. wait for health
 deadline=$((SECONDS + 60))
 until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9001/healthz)" = "200" ]; do
-  if [ "$SECONDS" -ge "$deadline" ]; then fail "call-engine health :9001 not 200 within 60s"; exit 1; fi
+  if [ "$SECONDS" -ge "$deadline" ]; then fail "media-engine health :9001 not 200 within 60s"; exit 1; fi
   sleep 1
 done
 until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8091/healthz)" = "200" ]; do
   if [ "$SECONDS" -ge "$deadline" ]; then fail "echo-app :8091 not ready within 60s"; exit 1; fi
   sleep 1
 done
-echo "call-engine health and echo-app are 200"
+echo "media-engine health and echo-app are 200"
 
 # 3. the call
 # SIPp runs as a container (host network, CAP_NET_RAW for pcap playback; scenarios mounted).

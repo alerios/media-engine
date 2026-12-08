@@ -1,15 +1,15 @@
 //! The B/C anchor with fake legs: B (inbound) and C (outbound) are in-memory, the relay, taps,
 //! re-INVITE seam and teardown are the real code.
 
-use call_engine::anchor::{
+use engine_calls::service::EndReason;
+use engine_common::health::Metrics;
+use media_engine::anchor::{
     Anchor, AnchorConfig, AnchorEvent, BLeg, COriginator, DtmfSink, ForkEntry, LegParts,
     ReinviteSignal, Streams,
 };
-use call_engine::anchor_headers::{self as ah, HeaderNames};
-use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
-use call_engine::engine::{Activity, Hangup, MediaProbe};
-use engine_calls::service::EndReason;
-use engine_common::health::Metrics;
+use media_engine::anchor_headers::{self as ah, HeaderNames};
+use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
+use media_engine::engine::{Activity, Hangup, MediaProbe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -288,7 +288,7 @@ impl Rig {
         &mut self,
         anchor_id: &str,
         forks: Vec<ForkEntry>,
-    ) -> call_engine::anchor::AnchoredCall {
+    ) -> media_engine::anchor::AnchoredCall {
         let b = self.b_box.take().unwrap();
         within(self.anchor.accept_b_leg(b, anchor_id.to_string(), forks))
             .await
@@ -751,7 +751,7 @@ async fn ending_call_is_not_live_while_its_bye_is_in_flight() {
 /// The next-hop URI is logged without userinfo, parameters or headers.
 #[test]
 fn next_hop_uri_logged_without_userinfo() {
-    use call_engine::anchor::sip_uri_for_log as f;
+    use media_engine::anchor::sip_uri_for_log as f;
     assert_eq!(f("sip:198.51.100.10:5060"), "sip:198.51.100.10:5060");
     assert_eq!(
         f("sip:user:secret@router.example.com:5070"),

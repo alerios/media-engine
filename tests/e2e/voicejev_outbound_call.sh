@@ -4,7 +4,7 @@
 # final reason.
 #   usage: VOICEAPP_CALLS_DIR=<dir> [E2E_SIP_PORT=15060] bash tests/e2e/voicejev_outbound_call.sh \
 #            <person_yes|voicemail|voicemail-after-ringtone|screener>
-# Assumes the engine stack (call-engine with APP_ROUTES containing "outbound", OUTBOUND_TO_ALLOW=127.0.0.1 and
+# Assumes the engine stack (media-engine with APP_ROUTES containing "outbound", OUTBOUND_TO_ALLOW=127.0.0.1 and
 # CALLS_API_TOKEN in the environment) and voice-app are ALREADY running; run_voicejev_local.sh starts and tears down all of it.
 set -uo pipefail
 cd "$(dirname "$0")/../.."

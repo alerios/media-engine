@@ -1,22 +1,22 @@
-//! SIPp suites against the real call-engine (rvoip SIP + RTP, engine, call-app protocol, bridge) with
+//! SIPp suites against the real media-engine (rvoip SIP + RTP, engine, call-app protocol, bridge) with
 //! tools/echo-app as the application. Run:
-//! `SIPP=1 cargo test -p call-engine --test sipp -- --ignored --nocapture`
+//! `SIPP=1 cargo test -p media-engine --test sipp -- --ignored --nocapture`
 //! SIPp runs as the `media-engine-sipp:dev` container (host network, CAP_NET_RAW for pcap playback).
 //! Each test uses its own SIP / SIPp / RTP ports (base 15060, dev boxes often hold UDP 5060) and the
 //! tests are serialised.
 
-use call_engine::anchor::{Anchor, AnchorConfig};
-use call_engine::anchor_headers::{self as ah, HeaderNames};
-use call_engine::engine::Engine;
-use call_engine::fork_token::{self, Hs256Verifier};
-use call_engine::forks::ForkDoor;
-use call_engine::voip::{
-    DEFAULT_MIN_SE, DEFAULT_RTP_TIMEOUT, DEFAULT_SESSION_EXPIRES, Voip, VoipConfig,
-};
 use echo_app::{Event, app_with_events};
 use engine_calls::routes::Routes;
 use engine_calls::service::Config;
 use engine_common::health::Metrics;
+use media_engine::anchor::{Anchor, AnchorConfig};
+use media_engine::anchor_headers::{self as ah, HeaderNames};
+use media_engine::engine::Engine;
+use media_engine::fork_token::{self, Hs256Verifier};
+use media_engine::forks::ForkDoor;
+use media_engine::voip::{
+    DEFAULT_MIN_SE, DEFAULT_RTP_TIMEOUT, DEFAULT_SESSION_EXPIRES, Voip, VoipConfig,
+};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ struct Rig {
     /// The Calls API address, when the rig runs with outbound calling (direct mode).
     api: Option<std::net::SocketAddr>,
     stop: CancellationToken,
-    serve: tokio::task::JoinHandle<call_engine::engine::Served>,
+    serve: tokio::task::JoinHandle<media_engine::engine::Served>,
 }
 
 impl Rig {
@@ -155,8 +155,9 @@ impl Rig {
             routes: Routes::with_default(&format!("ws://127.0.0.1:{echo_port}/app")),
             ..Config::default()
         };
-        let mut engine = Engine::new(cfg, metrics.clone())
-            .with_media_watch(call_engine::engine::MediaWatch::from_secs(rtp_timeout_secs));
+        let mut engine = Engine::new(cfg, metrics.clone()).with_media_watch(
+            media_engine::engine::MediaWatch::from_secs(rtp_timeout_secs),
+        );
         let mut anchor_ref = None;
         if let Some(p) = router_port {
             let acfg = AnchorConfig::new(
@@ -177,15 +178,15 @@ impl Rig {
         }
         let mut api_addr = None;
         if outbound {
-            let ocfg = call_engine::outbound::OutboundConfig::from_lookup(&|k| {
+            let ocfg = media_engine::outbound::OutboundConfig::from_lookup(&|k| {
                 (k == "OUTBOUND_TO_ALLOW").then(|| "127.0.0.1".to_string())
             })
             .expect("outbound config")
             .expect("outbound on");
             engine = engine.with_outbound(ocfg, voip.clone());
-            let api = call_engine::calls_api::CallsApi::new(
+            let api = media_engine::calls_api::CallsApi::new(
                 engine.directory(),
-                call_engine::forks::ForkTable::default(),
+                media_engine::forks::ForkTable::default(),
                 OUTBOUND_API_TOKEN,
             )
             .expect("token set")

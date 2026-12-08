@@ -6,15 +6,15 @@
 //! header values by default).
 //! Own test binary: it installs a global subscriber.
 
-use call_engine::anchor::{Anchor, AnchorConfig};
-use call_engine::anchor_headers::{self as ah, HeaderNames};
-use call_engine::engine::Engine;
-use call_engine::fork_token::Hs256Verifier;
-use call_engine::forks::ForkDoor;
-use call_engine::voip::{Voip, VoipConfig};
 use engine_calls::service::Config;
 use engine_common::health::Metrics;
 use engine_common::telemetry;
+use media_engine::anchor::{Anchor, AnchorConfig};
+use media_engine::anchor_headers::{self as ah, HeaderNames};
+use media_engine::engine::Engine;
+use media_engine::fork_token::Hs256Verifier;
+use media_engine::forks::ForkDoor;
+use media_engine::voip::{Voip, VoipConfig};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

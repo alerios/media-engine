@@ -34,16 +34,16 @@ garbage line here
 PIDSTAT = """Linux 7.0 (host) \t11/30/26 \t_x86_64_\t(14 CPU)
 
 # Time        UID       PID    %usr %system  %guest   %wait    %CPU   CPU  minflt/s  majflt/s     VSZ     RSS   %MEM  Command
-09:16:32     1000       100    10.00    5.00    0.00    0.00   15.00     8      0.00      0.00   10268    2048   0.01  call-engine
+09:16:32     1000       100    10.00    5.00    0.00    0.00   15.00     8      0.00      0.00   10268    2048   0.01  media-engine
 09:16:32     1000       200    1.00    1.00    0.00    0.00    2.00     8      0.00      0.00   10268    1024   0.01  voice-app
 09:16:32     1000       999    1.00    1.00    0.00    0.00    2.00     8      0.00      0.00   10268    1024   0.01  other
-09:16:33     1000       100    20.00   10.00    0.00    0.00   30.00     8      0.00      0.00   10268    4096   0.01  call-engine
+09:16:33     1000       100    20.00   10.00    0.00    0.00   30.00     8      0.00      0.00   10268    4096   0.01  media-engine
 """
 
 
 def good_row():
     return {"booked_pct": 100.0, "sip_rejects": 0.0, "playout_dropped": 0.0, "rtp_in_per_call": 336.0, "decide_p95_ms": 100.0,
-            "cores": 12, "cpu": {"call-engine": {"p95": 10.0}}}
+            "cores": 12, "cpu": {"media-engine": {"p95": 10.0}}}
 
 
 class Percentile(unittest.TestCase):
@@ -87,10 +87,10 @@ class Prometheus(unittest.TestCase):
 
 class Pidstat(unittest.TestCase):
     def test_parse_maps_pids(self):
-        r = collect.parse_pidstat(PIDSTAT, {"100": "call-engine", "200": "voice-app"})
-        self.assertEqual(r["call-engine"]["cpu"], [15.0, 30.0])
-        self.assertEqual(r["call-engine"]["rss_kb"], [2048.0, 4096.0])
-        self.assertEqual(set(r), {"call-engine", "voice-app"})
+        r = collect.parse_pidstat(PIDSTAT, {"100": "media-engine", "200": "voice-app"})
+        self.assertEqual(r["media-engine"]["cpu"], [15.0, 30.0])
+        self.assertEqual(r["media-engine"]["rss_kb"], [2048.0, 4096.0])
+        self.assertEqual(set(r), {"media-engine", "voice-app"})
 
     def test_empty(self):
         self.assertEqual(collect.parse_pidstat("", {"1": "x"}), {})
@@ -109,17 +109,17 @@ class Judge(unittest.TestCase):
             self.assertFalse(ok, key)
             self.assertEqual(len(why), 1)
         r = good_row()
-        r["cpu"]["call-engine"]["p95"] = 840.0     # 70% of 12 cores
+        r["cpu"]["media-engine"]["p95"] = 840.0     # 70% of 12 cores
         self.assertFalse(collect.judge(r)[0])
 
     def test_engine_cpu_limit_is_70pct_of_box(self):
         r = good_row()                              # meta cores 12 -> limit 840 %
-        r["cpu"]["call-engine"]["p95"] = 839.0
+        r["cpu"]["media-engine"]["p95"] = 839.0
         self.assertTrue(collect.judge(r)[0])
-        r["cpu"]["call-engine"]["p95"] = 840.0
+        r["cpu"]["media-engine"]["p95"] = 840.0
         ok, why = collect.judge(r)
         self.assertFalse(ok)
-        self.assertEqual(why, ["call-engine CPU 840% >= 70% of 12 cores (840%)"])
+        self.assertEqual(why, ["media-engine CPU 840% >= 70% of 12 cores (840%)"])
 
     def test_engine_cpu_limit_defaults_to_cpu_count(self):
         # no `cores` key in meta.json: build_row takes os.cpu_count() (patched to 4 -> limit 280 %)
@@ -129,14 +129,32 @@ class Judge(unittest.TestCase):
                 (d / "metrics").mkdir(parents=True)
                 (d / "calls").mkdir()
                 (d / "meta.json").write_text(json.dumps({"concurrency": 1, "rate": 1, "calls_expected": 3, "sipp_rc": 0}))
-                (d / "procs.tsv").write_text("call-engine\t21\n")
+                (d / "procs.tsv").write_text("media-engine\t21\n")
                 times = ["10:00:01", "10:00:02", "10:00:03"]
-                (d / "pidstat.txt").write_text(pidstat_lines([(tm, 21, cpu, 1000, "call-engine") for tm in times]))
+                (d / "pidstat.txt").write_text(pidstat_lines([(tm, 21, cpu, 1000, "media-engine") for tm in times]))
                 row = collect.build_row(d)
             self.assertIsNone(row["cores"])          # the local profile falls back to os.cpu_count() when judging
-            self.assertEqual(row["cpu"]["call-engine"]["p95"], cpu)
-            cpu_reasons = [w for w in row["fail_reasons"] if w.startswith("call-engine CPU")]
+            self.assertEqual(row["cpu"]["media-engine"]["p95"], cpu)
+            cpu_reasons = [w for w in row["fail_reasons"] if w.startswith("media-engine CPU")]
             self.assertEqual(not cpu_reasons, passes, cpu)
+
+    def test_legacy_call_engine_names_still_parse(self):
+        """Evidence recorded before the rename (call-engine) must still parse: process, metrics file and profile aliases."""
+        self.assertEqual(collect.engine_profile_name("call-engine"), "media-engine")
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "step-1"
+            (d / "metrics").mkdir(parents=True)
+            (d / "calls").mkdir()
+            (d / "meta.json").write_text(json.dumps({"concurrency": 1, "rate": 1, "calls_expected": 3, "sipp_rc": 0,
+                                                     "cores": 4, "engine_profile": "call-engine"}))
+            (d / "procs.tsv").write_text("call-engine\t21\n")
+            (d / "metrics" / "call-engine.before.prom").write_text("rtp_packets_in_total 0\n")
+            (d / "metrics" / "call-engine.after.prom").write_text("rtp_packets_in_total 300\n")
+            times = ["10:00:01", "10:00:02", "10:00:03"]
+            (d / "pidstat.txt").write_text(pidstat_lines([(tm, 21, 50.0, 1000, "call-engine") for tm in times]))
+            row = collect.build_row(d)
+        self.assertEqual(row["engine_profile"], "media-engine")
+        self.assertEqual(row["cpu"]["media-engine"]["p95"], 50.0)
 
     def test_boundaries_pass(self):
         r = good_row()
@@ -176,11 +194,11 @@ class EndToEnd(unittest.TestCase):
         (d / "metrics").mkdir(parents=True)
         (d / "calls").mkdir()
         (d / "meta.json").write_text(json.dumps({"concurrency": n, "rate": 1, "calls_expected": len(reasons), "sipp_rc": 0}))
-        (d / "metrics" / "call-engine.before.prom").write_text("sip_rejects_total 1\nplayout_dropped_frames_total 4\nrtp_packets_in_total 10\n")
-        (d / "metrics" / "call-engine.after.prom").write_text(f"sip_rejects_total {1 + timeouts}\nplayout_dropped_frames_total {4 + dropped}\nrtp_packets_in_total {10 + rtp_in * len(reasons)}\n")
+        (d / "metrics" / "media-engine.before.prom").write_text("sip_rejects_total 1\nplayout_dropped_frames_total 4\nrtp_packets_in_total 10\n")
+        (d / "metrics" / "media-engine.after.prom").write_text(f"sip_rejects_total {1 + timeouts}\nplayout_dropped_frames_total {4 + dropped}\nrtp_packets_in_total {10 + rtp_in * len(reasons)}\n")
         (d / "metrics" / "voice-app.before.prom").write_text("voiceapp_calls_total{reason=\"booked\"} 0\n")
         (d / "metrics" / "voice-app.after.prom").write_text('voiceapp_calls_total{reason="booked"} 3\n')
-        (d / "procs.tsv").write_text("call-engine\t100\nvoice-app\t200\n")
+        (d / "procs.tsv").write_text("media-engine\t100\nvoice-app\t200\n")
         (d / "pidstat.txt").write_text(PIDSTAT)
         for i, r in enumerate(reasons):
             (d / "calls" / f"{i}.json").write_text(json.dumps(
@@ -198,8 +216,8 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(rows[0]["decide_p95_ms"], 29.0)
             self.assertEqual(rows[0]["rtp_in_per_call"], 300.0)
             self.assertEqual(rows[0]["first_prompt_p50_ms"], 101.0)
-            self.assertEqual(rows[0]["cpu"]["call-engine"]["max"], 30.0)
-            self.assertEqual(rows[0]["cpu"]["call-engine"]["rss_mb"], 4.0)
+            self.assertEqual(rows[0]["cpu"]["media-engine"]["max"], 30.0)
+            self.assertEqual(rows[0]["cpu"]["media-engine"]["rss_mb"], 4.0)
             self.assertIsNone(rows[0]["cpu"]["decision-engine"]["p95"])
             self.assertEqual(rows[0]["calls_completed"], 3)
             self.assertEqual(rows[0]["fail_reasons"], [])
@@ -226,12 +244,12 @@ class EndToEnd(unittest.TestCase):
     def test_lazy_counters_absent_means_zero(self):
         with tempfile.TemporaryDirectory() as t:
             d = self.write_step(t, 5, ["booked"])
-            (d / "metrics" / "call-engine.after.prom").write_text("rtp_packets_in_total 400\n")
-            (d / "metrics" / "call-engine.before.prom").write_text("rtp_packets_in_total 0\n")
+            (d / "metrics" / "media-engine.after.prom").write_text("rtp_packets_in_total 400\n")
+            (d / "metrics" / "media-engine.before.prom").write_text("rtp_packets_in_total 0\n")
             row = collect.build_row(d)
             self.assertEqual(row["sip_rejects"], 0)
             self.assertEqual(row["playout_dropped"], 0)
-            (d / "metrics" / "call-engine.after.prom").unlink()   # failed scrape: no data, not zero
+            (d / "metrics" / "media-engine.after.prom").unlink()   # failed scrape: no data, not zero
             self.assertIsNone(collect.build_row(d)["sip_rejects"])
 
     def test_vad_counters_from_metrics(self):
@@ -242,7 +260,7 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual((row["vad_chunks_skipped"], row["vad_queue_overflow"], row["vad_errors"]), (0, 0, 0))
             self.assertTrue(row["pass"], row["fail_reasons"])
             self.assertIn("VAD chunks skipped", collect.render_markdown([row]))
-            ce = d / "metrics" / "call-engine"
+            ce = d / "metrics" / "media-engine"
             base = Path(f"{ce}.before.prom").read_text()
             after = Path(f"{ce}.after.prom").read_text()
             Path(f"{ce}.before.prom").write_text(base + "vad_chunks_skipped_total 5\nvad_queue_overflow_total 0\nvad_errors_total 0\n")
@@ -260,25 +278,25 @@ class EndToEnd(unittest.TestCase):
     def test_empty_and_zero_sample_scrape_is_no_data(self):
         with tempfile.TemporaryDirectory() as t:
             d = self.write_step(t, 5, ["booked"])
-            (d / "metrics" / "call-engine.after.prom").write_text("")
+            (d / "metrics" / "media-engine.after.prom").write_text("")
             self.assertIsNone(collect.build_row(d)["sip_rejects"])
-            (d / "metrics" / "call-engine.after.prom").write_text("# HELP x y\n# TYPE x counter\n")
+            (d / "metrics" / "media-engine.after.prom").write_text("# HELP x y\n# TYPE x counter\n")
             row = collect.build_row(d)
             self.assertIsNone(row["playout_dropped"])
             self.assertFalse(row["pass"])
 
     def test_fresh_engine_empty_before_scrape_is_zero_baseline(self):
-        # call-engine registers counters lazily: a /metrics scrape before the first call is a valid, empty 200.
+        # media-engine registers counters lazily: a /metrics scrape before the first call is a valid, empty 200.
         with tempfile.TemporaryDirectory() as t:
             d = self.write_step(t, 5, ["booked"])
-            (d / "metrics" / "call-engine.before.prom").write_text("")
-            (d / "metrics" / "call-engine.after.prom").write_text("rtp_packets_in_total 300\nrtp_packets_out_total 100\nsip_invites_total 3\n")
+            (d / "metrics" / "media-engine.before.prom").write_text("")
+            (d / "metrics" / "media-engine.after.prom").write_text("rtp_packets_in_total 300\nrtp_packets_out_total 100\nsip_invites_total 3\n")
             row = collect.build_row(d)
             self.assertEqual(row["sip_rejects"], 0)
             self.assertEqual(row["playout_dropped"], 0)
             self.assertEqual(row["restarted"], [])
             self.assertTrue(row["pass"], row["fail_reasons"])
-            (d / "metrics" / "call-engine.after.prom").write_text("")   # empty AFTER is still no data
+            (d / "metrics" / "media-engine.after.prom").write_text("")   # empty AFTER is still no data
             self.assertIsNone(collect.build_row(d)["sip_rejects"])
 
     def test_answered_calls_with_stalled_rtp_fail(self):
@@ -294,10 +312,10 @@ class EndToEnd(unittest.TestCase):
     def test_restart_detected_fails(self):
         with tempfile.TemporaryDirectory() as t:
             d = self.write_step(t, 5, ["booked"])
-            (d / "metrics" / "call-engine.before.prom").write_text("rtp_packets_in_total 500\n")
-            (d / "metrics" / "call-engine.after.prom").write_text("rtp_packets_in_total 20\n")
+            (d / "metrics" / "media-engine.before.prom").write_text("rtp_packets_in_total 500\n")
+            (d / "metrics" / "media-engine.after.prom").write_text("rtp_packets_in_total 20\n")
             row = collect.build_row(d)
-            self.assertEqual(row["restarted"], ["call-engine"])
+            self.assertEqual(row["restarted"], ["media-engine"])
             self.assertFalse(row["pass"])
         self.assertFalse(collect.restart_detected(None, {("a_total", ()): 1.0}))
 
@@ -491,7 +509,7 @@ class AwsProfile(unittest.TestCase):
     def aws_row(self):
         r = good_row()
         r.update({"first_prompt_p95_ms": 500.0, "app_cores": 96, "cores": 32,
-                  "cpu": {"call-engine": {"p95": 100.0}, "app-box": {"p95": 100.0}}})
+                  "cpu": {"media-engine": {"p95": 100.0}, "app-box": {"p95": 100.0}}})
         return r
 
     def test_profiles_keep_local_values(self):
@@ -522,9 +540,9 @@ class AwsProfile(unittest.TestCase):
     def test_engine_cpu_is_percent_of_box(self):
         lim = collect.resolve_limits(1, "aws")
         r = self.aws_row()
-        r["cpu"]["call-engine"]["p95"] = 0.70 * 100 * 32 - 1       # 32-core box
+        r["cpu"]["media-engine"]["p95"] = 0.70 * 100 * 32 - 1       # 32-core box
         self.assertTrue(collect.judge(r, 1, lim)[0])
-        r["cpu"]["call-engine"]["p95"] = 0.70 * 100 * 32
+        r["cpu"]["media-engine"]["p95"] = 0.70 * 100 * 32
         self.assertFalse(collect.judge(r, 1, lim)[0])
 
     def test_app_box_cpu_rule(self):
@@ -562,14 +580,14 @@ class Scenarios(unittest.TestCase):
         for h in {eng, app}:
             (h / "metrics").mkdir(parents=True, exist_ok=True)
         n = len(inbound) + len(outbound)
-        (eng / "metrics" / "call-engine.before.prom").write_text("rtp_packets_in_total 0\n")
-        (eng / "metrics" / "call-engine.after.prom").write_text(f"sip_rejects_total 0\nplayout_dropped_frames_total 0\nrtp_packets_in_total {300 * n}\n")
+        (eng / "metrics" / "media-engine.before.prom").write_text("rtp_packets_in_total 0\n")
+        (eng / "metrics" / "media-engine.after.prom").write_text(f"sip_rejects_total 0\nplayout_dropped_frames_total 0\nrtp_packets_in_total {300 * n}\n")
         (app / "metrics" / "voice-app.before.prom").write_text("voiceapp_calls_total 0\n")
         (app / "metrics" / "voice-app.after.prom").write_text(f"voiceapp_calls_total {n}\n")
-        (eng / "procs.tsv").write_text("call-engine\t100\n")
-        (app / "procs.tsv").write_text(("" if app is eng else "") + "voice-app\t200\ndecision-engine\t300\n" if app is not eng else "call-engine\t100\nvoice-app\t200\ndecision-engine\t300\n")
+        (eng / "procs.tsv").write_text("media-engine\t100\n")
+        (app / "procs.tsv").write_text(("" if app is eng else "") + "voice-app\t200\ndecision-engine\t300\n" if app is not eng else "media-engine\t100\nvoice-app\t200\ndecision-engine\t300\n")
         times = ["10:00:01", "10:00:02", "10:00:03"]
-        ps_eng = [(t, 100, 500, 1000, "call-engine") for t in times]
+        ps_eng = [(t, 100, 500, 1000, "media-engine") for t in times]
         ps_app = [(t, 200, 3000, 2000, "voice-app") for t in times] + [(t, 300, 600, 1000, "decision-engine") for t in times]
         (eng / "pidstat.txt").write_text(pidstat_lines(ps_eng + (ps_app if app is eng else [])))
         if app is not eng:
@@ -645,7 +663,7 @@ class Scenarios(unittest.TestCase):
             d = self.write(t, ["booked"] * 2, out, hosts=True)
             row = collect.build_row(d, 1, collect.resolve_limits(1, "aws"), app_cores=96)
             self.assertEqual(row["hosts"], [".", "app", "engine"])
-            self.assertEqual(row["cpu"]["call-engine"]["p95"], 500.0)
+            self.assertEqual(row["cpu"]["media-engine"]["p95"], 500.0)
             self.assertEqual(row["cpu"]["voice-app"]["p95"], 3000.0)
             self.assertEqual(row["cpu"]["app-box"]["p95"], 3600.0)
             self.assertEqual(row["calls_completed"], 4)
@@ -1148,7 +1166,7 @@ class OutboundUas(unittest.TestCase):
 
 
 class FourServiceProfile(unittest.TestCase):
-    """The old design (media-scheduler, media-node, call-api, sip-endpoint) is judged by the same rules as call-engine."""
+    """The old design (media-scheduler, media-node, call-api, sip-endpoint) is judged by the same rules as media-engine."""
     TIMES = [f"10:00:{i:02d}" for i in range(20)]
 
     def write_step(self, root, per_proc_cpu, meta_profile="four-service", rejects=0, dropped=0, mn_restart=False):
@@ -1190,7 +1208,7 @@ class FourServiceProfile(unittest.TestCase):
             self.assertEqual(r["fail_reasons"], [])
             self.assertTrue(r["pass"])
             self.assertIn("media-node CPU% p95 / RSS MB", collect.render_markdown([r]))
-            self.assertNotIn("call-engine CPU% p95", collect.render_markdown([r]))
+            self.assertNotIn("media-engine CPU% p95", collect.render_markdown([r]))
 
     def test_sum_of_the_four_processes_is_judged_against_the_box(self):
         with tempfile.TemporaryDirectory() as t:
@@ -1222,8 +1240,8 @@ class FourServiceProfile(unittest.TestCase):
 
     def test_profile_selection(self):
         with tempfile.TemporaryDirectory() as t:
-            d = self.write_step(t, 10.0, meta_profile=None)     # no meta key: the call-engine default, so the old files are no data
-            self.assertEqual(collect.build_row(d)["engine_profile"], "call-engine")
+            d = self.write_step(t, 10.0, meta_profile=None)     # no meta key: the media-engine default, so the old files are no data
+            self.assertEqual(collect.build_row(d)["engine_profile"], "media-engine")
             self.assertFalse(collect.build_row(d)["pass"])
             self.assertEqual(collect.build_row(d, engine_profile="four-service")["engine_profile"], "four-service")
             self.assertTrue(collect.build_row(d, engine_profile="four-service")["pass"])
@@ -1232,11 +1250,11 @@ class FourServiceProfile(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect.build_row(d, engine_profile="nope")
 
-    def test_call_engine_profile_unchanged_by_engine_box_series(self):
+    def test_media_engine_profile_unchanged_by_engine_box_series(self):
         with tempfile.TemporaryDirectory() as t:
             d = EndToEnd().write_step(t, 5, ["booked"] * 3)
             r = collect.build_row(d)
-            self.assertEqual(r["cpu"]["engine-box"], {**r["cpu"]["call-engine"], "rss_mb": None})
+            self.assertEqual(r["cpu"]["engine-box"], {**r["cpu"]["media-engine"], "rss_mb": None})
 
 
 if __name__ == "__main__":

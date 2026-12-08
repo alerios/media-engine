@@ -3,12 +3,12 @@
 //! `pause`, so the call stays up until something ends it.
 #![allow(dead_code)]
 
-use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
-use call_engine::engine::{Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe};
 use engine_calls::routes::Routes;
 use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;
 use futures_util::{SinkExt, StreamExt};
+use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
+use media_engine::engine::{Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

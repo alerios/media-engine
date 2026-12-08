@@ -44,7 +44,7 @@
       <rect x="130" y="42" width="8" height="48" rx="4"/>
       <rect x="146" y="60" width="8" height="12" rx="4"/>
     </g>
-    <text x="178" y="58" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="600" fill="#e6ebe8">call-engine</text>
+    <text x="178" y="58" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="600" fill="#e6ebe8">media-engine</text>
     <text x="178" y="84" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#98a39e">rvoip SIP + RTP</text>
     <text x="178" y="104" font-family="SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#98a39e">8 ⇄ 16 kHz · forks</text>
   </g>

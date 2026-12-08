@@ -70,7 +70,7 @@ bash tests/load/outbound_uas.sh stop
 ## collect.py
 
 ```
-python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-profile call-engine|four-service] [--engine-cores N] [--app-cores N]
+python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-profile media-engine|four-service] [--engine-cores N] [--app-cores N]
          [--decide-p95-ms X] [--first-prompt-p95-ms X] [--no-write] <results_dir>
 ```
 
@@ -85,7 +85,7 @@ python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-pr
   CPU rule). `aws`: decision p95 <= 1.5 s, first prompt p95 <= 1 s, app box CPU p95 <= 80% of the box. The two flags
   override either profile. First prompt is judged on inbound calls only; a step with no inbound scenario (outbound only)
   has no first prompt limit (outbound first prompts wait for the callee's greeting by design and are only reported).
-- **CPU as % of the box**: call-engine p95 of the pidstat %CPU (100 = one core) must stay below 70% of the box
+- **CPU as % of the box**: media-engine p95 of the pidstat %CPU (100 = one core) must stay below 70% of the box
   (`--engine-cores`, else `cores` in meta.json; the local profile then falls back to this machine's count); the app box is
   voice-app + decision-engine summed per sample, p95 <= 80% of `--app-cores` / `app_cores`. The aws profile fails closed
   when either core count is unknown. Samples missing a process (or a worker) are left out of the box sums.
@@ -96,9 +96,10 @@ python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-pr
   holds one more box each. Service metrics are summed over hosts (like workers); CPU of a process name seen on more than
   one host comes from the busiest host. `load_ladder.sh` itself scrapes and samples only the host it runs on (plus remote
   metrics URLs); copy the other boxes' files into `hosts/<name>/` before running `collect.py`.
-- **Engine profiles** (`--engine-profile call-engine|four-service`, or `engine_profile` in meta.json; default `call-engine`):
+- **Engine profiles** (`--engine-profile media-engine|four-service`, or `engine_profile` in meta.json; default `media-engine`):
   `four-service` is the old design (processes `media-scheduler media-node call-api sip-endpoint`; `sip_rejects_total` is read
   from sip-endpoint, `rtp_packets_in_total` and `playout_dropped_frames_total` from media-node, no VAD counters). The engine
   CPU rule is applied to the sum of the profile's processes per sample (`cpu.engine-box` in summary.json), so old and new
   steps are judged by the same "% of the box" rule. Metrics files are named after the process (`metrics/media-node.before.prom`).
-- Process names stay `call-engine`, `voice-app`, `decision-engine` (plus the four old ones under `four-service`).
+- Evidence recorded before the rename to `media-engine` still parses: `call-engine` is accepted as an alias (procs.tsv process names, `metrics/call-engine.*.prom`, `engine_profile` in meta.json, `--engine-profile call-engine`).
+- Process names stay `media-engine`, `voice-app`, `decision-engine` (plus the four old ones under `four-service`).

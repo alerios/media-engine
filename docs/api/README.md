@@ -12,7 +12,7 @@ The engine has three kinds of interface. Each has a machine-readable description
 ## REST API (Swagger UI)
 
 Start the engine and open `http://<host>:9001/docs` (it redirects to `/docs/`). The port is the
-health port, `CALL_ENGINE_HEALTH`, default 9001. The same document is served at
+health port, `MEDIA_ENGINE_HEALTH`, default 9001. The same document is served at
 `http://<host>:9001/openapi.json`, and a committed copy is [openapi.json](openapi.json). The UI
 and the document are unauthenticated; the `/v1` routes need `Authorization: Bearer
 <CALLS_API_TOKEN>`, and the API listens on `CALLS_API_BIND` (default `127.0.0.1:9080`).

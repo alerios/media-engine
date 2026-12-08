@@ -77,8 +77,8 @@ mod tests {
             tracing::info!(target: "rvoip_sip::api::unified", "SIP_INFO");
             tracing::info!(target: "rvoip_sip_transport", "TRANSPORT_INFO");
             tracing::warn!(target: "rvoip_sip::api::unified", "SIP_WARN");
-            tracing::info!(target: "call_engine::engine", "OUR_INFO");
-            tracing::debug!(target: "call_engine::engine", "OUR_DEBUG");
+            tracing::info!(target: "media_engine::engine", "OUR_INFO");
+            tracing::debug!(target: "media_engine::engine", "OUR_DEBUG");
         });
         assert!(!out.contains("MEDIA_INFO"), "{out}");
         assert!(!out.contains("SIP_INFO"), "{out}");
@@ -108,7 +108,7 @@ mod tests {
     fn rust_log_overrides_default() {
         let out = emitted(filter_from(Some("rvoip_media_core=debug")), || {
             tracing::debug!(target: "rvoip_media_core::relay", "MEDIA_DEBUG");
-            tracing::info!(target: "call_engine", "OUR_INFO");
+            tracing::info!(target: "media_engine", "OUR_INFO");
         });
         assert!(out.contains("MEDIA_DEBUG"), "{out}");
         assert!(!out.contains("OUR_INFO"), "only RUST_LOG applies: {out}");
@@ -118,7 +118,7 @@ mod tests {
     fn invalid_rust_log_falls_back_to_default() {
         let out = emitted(filter_from(Some("=[=")), || {
             tracing::info!(target: "rvoip_sip::x", "SIP_INFO");
-            tracing::info!(target: "call_engine", "OUR_INFO");
+            tracing::info!(target: "media_engine", "OUR_INFO");
         });
         assert!(
             !out.contains("SIP_INFO") && out.contains("OUR_INFO"),

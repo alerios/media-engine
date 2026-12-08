@@ -2,7 +2,7 @@
 # Scripted voice-jev call through the engine: SIPp plays a clip, voice-app (DIALOGUE=confirm_only)
 # decides, the engine sends BYE, and voice-app's newest call log gives the final reason.
 #   usage: VOICEAPP_CALLS_DIR=<dir> [E2E_SIP_PORT=15060] bash tests/e2e/voicejev_call.sh <yes-book-it|angry-wants-human|different-day>
-# Assumes the engine stack (call-engine; APP_ROUTES pointing at
+# Assumes the engine stack (media-engine; APP_ROUTES pointing at
 # voice-app) and voice-app are ALREADY running; tests/e2e/run_voicejev_local.sh starts and tears down all of it.
 set -uo pipefail
 cd "$(dirname "$0")/../.."

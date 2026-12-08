@@ -1,14 +1,14 @@
 //! The engine end to end with a fake SIP stack, a fake call app (jambonz-compatible; real local WebSocket server)
 //! and a fake listen-stream server (real local WebSocket server).
 
-use call_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
-use call_engine::engine::{
-    Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe, MediaWatch, Served,
-};
 use engine_calls::routes::Routes;
 use engine_calls::service::{Config, Direction, EndReason, NewCall};
 use engine_common::health::Metrics;
 use futures_util::{SinkExt, StreamExt};
+use media_engine::bridge::{AudioIn, AudioOut, BoxFuture, CallMediaIo};
+use media_engine::engine::{
+    Accepted, Activity, CallSource, Engine, Hangup, Incoming, MediaProbe, MediaWatch, Served,
+};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -456,7 +456,7 @@ impl Env {
         let metrics = Arc::new(Metrics::default());
         let engine = Engine::new(cfg, metrics.clone())
             .with_media_watch(watch)
-            .with_trust(call_engine::anchor_headers::TrustedSources(
+            .with_trust(media_engine::anchor_headers::TrustedSources(
                 trust.iter().map(|s| s.to_string()).collect(),
             ));
         let (invites, rx) = mpsc::unbounded_channel();

@@ -1,7 +1,7 @@
 //! OpenAPI 3.1 document and Swagger UI for the Calls API.
 
-use call_engine::calls_api::{docs_router, openapi};
 use engine_common::health::{self, Metrics};
+use media_engine::calls_api::{docs_router, openapi};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,7 +50,7 @@ fn committed_openapi_matches_generated() {
     assert!(
         committed == generated,
         "docs/api/openapi.json is stale; regenerate with: \
-         heavy cargo test -p call-engine --test openapi -- --ignored regenerate"
+         heavy cargo test -p media-engine --test openapi -- --ignored regenerate"
     );
 }
 

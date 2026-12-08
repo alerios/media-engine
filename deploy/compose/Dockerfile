@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# One image, two binaries (call-engine and echo-app). Build context is the repo root:
+# One image, two binaries (media-engine and echo-app). Build context is the repo root:
 #   docker build -f deploy/compose/Dockerfile -t media-engine:dev .
 # rust-toolchain.toml pins 1.100.1 (no such docker tag): rustup installs the exact version on first cargo call.
 # digest: sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126
@@ -13,12 +13,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked \
-      -p call-engine -p echo-app \
+      -p media-engine -p echo-app \
     && mkdir /out \
-    && for b in call-engine echo-app; do \
+    && for b in media-engine echo-app; do \
          cp target/release/$b /out/; done
 
-# SIPp for the e2e and for `SIPP=1 cargo test -p call-engine --test sipp -- --ignored` (not in Ubuntu 24.04 or Debian). Pcap playback needs CAP_NET_RAW, so the
+# SIPp for the e2e and for `SIPP=1 cargo test -p media-engine --test sipp -- --ignored` (not in Ubuntu 24.04 or Debian). Pcap playback needs CAP_NET_RAW, so the
 # e2e runs it as a container (`--profile e2e`, cap NET_RAW). Build with `--target sipp`.
 # digest: sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS sipp
@@ -55,4 +55,4 @@ COPY --from=build /out/ /usr/local/bin/
 COPY --from=model /opt/models/ /opt/models/
 USER engine
 # Pick the binary with the command, e.g. `echo-app`.
-CMD ["call-engine"]
+CMD ["media-engine"]

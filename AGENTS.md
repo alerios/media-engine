@@ -1,6 +1,6 @@
 # media-engine
 
-Linux-only AI-native media engine: ONE Rust service (`call-engine`) that answers SIP calls and streams
+Linux-only AI-native media engine: ONE Rust service (`media-engine`) that answers SIP calls and streams
 audio to a jambonz-style application (voice-jev `voice-app`). SIP signalling and RTP both run in-process on
 the rvoip core (`rvoip-sip` 0.5.1); see `docs/decisions/0002-rvoip-call-engine.md`.
 
@@ -13,7 +13,7 @@ the rvoip core (`rvoip-sip` 0.5.1); see `docs/decisions/0002-rvoip-call-engine.m
 ```
 Cargo.toml, rust-toolchain.toml, deny.toml, .env.example
 crates/engine-{calls,stream,vad,media,common}
-services/call-engine                    the engine: rvoip SIP+RTP, call control, bridge to the listen stream,
+services/media-engine                   the engine: rvoip SIP+RTP, call control, bridge to the listen stream,
                                         anchor (B/C relay), media forks (SIP dial-in and WebSocket), fork_token, calls_api
 tools/echo-app                          CI-only jambonz app + /echo media socket
 tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
@@ -30,8 +30,12 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
 - Rust via rustup (user-level); `rust-toolchain.toml` pins the exact version. `export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH`.
 - Tools: `cargo install cargo-deny --locked`; docker, sox and uv are expected on the PATH. sipp runs as a container (below).
   baresip is NOT installed (needs sudo/apt); use sipp or another softphone for manual calls.
+- Upgrading from the pre-rename `call-engine` service: run `docker compose -f deploy/compose/docker-compose.yml down
+  --remove-orphans` once (old checkout, or the new one) before starting `media-engine`; an orphaned `call-engine`
+  container on the host network holds 5060, the RTP ports and 9001. The log `service` field is now `media-engine`.
 - `cp .env.example .env` (gitignored). `.env` holds only engine settings: `SIP_BIND`, `SIP_ADVERTISE_IP`,
-  `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
+  `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `MEDIA_ENGINE_HEALTH` (health/metrics bind;
+  the pre-rename `CALL_ENGINE_HEALTH` is still read when it is unset, with a deprecation warning), `APP_ROUTES`,
   `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
   (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
   on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused), and the optional engine VAD
@@ -49,7 +53,7 @@ cargo deny check
 
 ## Global constraints
 
-- Linux only. Edition 2024. One service (`call-engine`) + `echo-app`; crates named `engine-*`.
+- Linux only. Edition 2024. One service (`media-engine`) + `echo-app`; crates named `engine-*`.
 - Every dependency pinned exactly (`=x.y.z`) in `[workspace.dependencies]`; members use `workspace = true`.
 - Core: rvoip-sip with `default-features = false` and `perf-system-allocator` (drops rvoip's forced mimalloc global allocator).
 - TLS/FIPS: FIPS is DEFERRED until rvoip supports aws-lc-rs upstream. `deny.toml` allows `ring` (pulled in by rvoip via
@@ -161,8 +165,8 @@ SIPp-based tests are `#[ignore]`d. They run SIPp as the docker image `media-engi
 
 ```
 docker compose -f deploy/compose/docker-compose.yml --profile e2e build sipp   # builds media-engine-sipp:dev
-SIPP=1 cargo test -p call-engine --test sipp -- --ignored
-SIPP=1 cargo test -p call-engine --test audio_tap -- --ignored --nocapture
+SIPP=1 cargo test -p media-engine --test sipp -- --ignored
+SIPP=1 cargo test -p media-engine --test audio_tap -- --ignored --nocapture
 ```
 
 `tests/load/` holds the load-test tooling (`load_ladder.sh`, `sipp_ssh.sh`, `collect.py`, `outbound_uas.sh`,

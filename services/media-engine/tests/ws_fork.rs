@@ -7,15 +7,15 @@
 mod hosted;
 mod support;
 
-use call_engine::anchor_headers::TrustedSources;
-use call_engine::bridge::BoxFuture;
-use call_engine::calls_api::CallsApi;
-use call_engine::directory::{AnchoredDirectory, CallDirectory};
-use call_engine::forks::ForkTable;
-use call_engine::ws_fork::{self, Resolve, UrlAllowlist};
 use engine_common::health::Metrics;
 use futures_util::StreamExt;
 use hosted::Hosted;
+use media_engine::anchor_headers::TrustedSources;
+use media_engine::bridge::BoxFuture;
+use media_engine::calls_api::CallsApi;
+use media_engine::directory::{AnchoredDirectory, CallDirectory};
+use media_engine::forks::ForkTable;
+use media_engine::ws_fork::{self, Resolve, UrlAllowlist};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -865,7 +865,7 @@ fn redact_keeps_scheme_host_port_path() {
 
 /// Every key of `v` is a property of the schema `name`; every required property is present.
 fn check_schema(name: &str, v: &Value) {
-    let doc = serde_json::to_value(call_engine::calls_api::openapi()).unwrap();
+    let doc = serde_json::to_value(media_engine::calls_api::openapi()).unwrap();
     let schema = &doc["components"]["schemas"][name];
     let props = schema["properties"].as_object().expect("schema");
     let obj = v.as_object().expect("object");

@@ -1,8 +1,8 @@
 //! Measurement gate for rvoip's per-call audio tap. Run:
-//! `SIPP=1 cargo test -p call-engine --test audio_tap -- --ignored --nocapture`
+//! `SIPP=1 cargo test -p media-engine --test audio_tap -- --ignored --nocapture`
 //! SIPp runs as the `media-engine-sipp:dev` container (host network, CAP_NET_RAW for pcap playback).
 
-use call_engine::voip::{MediaEvent, Voip, VoipConfig};
+use media_engine::voip::{MediaEvent, Voip, VoipConfig};
 use std::time::{Duration, Instant};
 
 fn pct(sorted: &[f64], p: f64) -> f64 {

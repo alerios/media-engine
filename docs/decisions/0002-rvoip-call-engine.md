@@ -1,5 +1,7 @@
 # 0002: rvoip as the engine core, co-located in one `call-engine` service
 
+> Note: the service described here is now named `media-engine` (formerly `call-engine`); the text below keeps the old name as part of the record.
+
 Status: accepted (Task 1 of the rvoip call-engine plan). Supersedes the four-service layout and the "no `ring`" / FIPS constraints in AGENTS.md; those are updated by later tasks.
 
 ## Decision

@@ -188,7 +188,7 @@ class SipHeaderDoc(unittest.TestCase):
             self.assertIn(m, text)
 
     def test_reasons_match_engine(self):
-        src = (ROOT / "services/call-engine/src/forks.rs").read_text()
+        src = (ROOT / "services/media-engine/src/forks.rs").read_text()
         # "other" is the engine's catch-all for an unlisted reason, not a documented one.
         for r in set(re.findall(r'fork_denied_total\{reason=\\"(\w+)\\"\}', src)) - {"other"}:
             self.assertIn(f'fork_denied_total{{reason="{r}"}}', SIP_HEADERS.read_text())
