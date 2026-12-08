@@ -1,6 +1,8 @@
 # First load test: engine plus voice-jev
 
 Status: **tooling done and validated by a local smoke run only (single call-engine service: N=5, 10 and 25 pass; call-engine p95 CPU is 68% at N=25 against the 70% limit, a thin margin). The EC2 rig passes (Pass 1 and Pass 2) are NOT RUN.**
+The service was renamed `call-engine` -> `media-engine` after these runs: the status line and the recorded smoke evidence
+below keep the old name; the Tooling and Pass criteria sections describe the current tooling.
 No number in this document is a capacity measurement of the engine. The smoke table below comes from a developer
 laptop where the load generator and the system under test share the machine.
 
@@ -8,7 +10,7 @@ laptop where the load generator and the system under test share the machine.
 
 | Role | Instance | Runs |
 |---|---|---|
-| Engine and voice-jev | EC2 c7i.xlarge (4 vCPU) | engine compose (single `call-engine` service), Decision Engine (:8088), voice-app (:8100) |
+| Engine and voice-jev | EC2 c7i.xlarge (4 vCPU) | engine compose (single `media-engine` service), Decision Engine (:8088), voice-app (:8100) |
 | Load generator | EC2 c7i.large, same AZ | SIPp (`tests/sipp/uac_voicejev.xml`, clip `yes-book-it`) |
 | Network | private IPs only | |
 
@@ -19,36 +21,49 @@ laptop where the load generator and the system under test share the machine.
 
 ## Tooling
 
-- `tests/load/load_ladder.sh <provider> [steps...]` runs the ladder (default steps `10 25 50 100 200`). Per step N:
-  SIPp `-l N -r max(N/10,1) -m 3N`, metrics of call-engine (:9001) and voice-app scraped before and after,
-  `docker stats --no-stream` every 5 s, `pidstat -h -u -r` every 1 s for call-engine (its
-  container PID), voice-app and the Decision Engine (listener PIDs of :8100/:8088), and voice-app's new call logs copied to
-  `tests/load/results/<timestamp>/step-N/` (gitignored). The stack is started once and torn down by a trap; only its own
-  processes are killed and only compose project `media-engine-e2e` is touched.
+Current options, the multi-box flow (several load generators, outbound called parties and driver, step hooks, remote
+pidstat) and every collect.py rule are in [tests/load/README.md](../../tests/load/README.md); this section is the summary.
+
+- `tests/load/load_ladder.sh [options] <provider> [steps...]` runs the ladder (default steps `10 25 50 100 200`). Per step N:
+  SIPp `-l N -r max(N/10,1) -m 3N` (one compose container, or split over `SIPP_HOSTS`), metrics of media-engine (:9001)
+  and voice-app scraped before and after, `docker stats --no-stream` every 5 s, `pidstat -h -u -r` every 1 s for
+  media-engine (its container PID), voice-app (one listener PID per worker) and the Decision Engine (listener PID of
+  :8088), and voice-app's new call logs copied to `tests/load/results/<timestamp>/step-N/` (gitignored). `--profile
+  local|aws` picks the limits; `STEP_HOOK_BG` (for example the outbound driver) and `STEP_START_HOOK` / `STEP_END_HOOK`
+  (for example `remote_pidstat.sh` on the app box) run per step. The stack is started once and torn down by a trap (not
+  with `--no-stack`); only its own processes are killed and only compose project `media-engine-e2e` is touched.
 - `tests/load/collect.py` turns the step directories into one row per step (table in `summary.md`, `summary.json`) and
-  judges it. All criteria are constants at the top of the file. Missing data fails the step (fail closed).
-  Unit tests: `python3 -I -m unittest discover -s tests/load -t tests/load`.
-- `tests/sipp/uac_voicejev.xml`: the Via branch of INVITE and ACK now includes `[call_number]`; with only the per-run
+  judges it, per scenario (inbound, and the outbound `person`, `voicemail`, `voicemail-after-ringtone`, `screener`) when
+  the step has an `outbound.jsonl`. All criteria are constants at the top of the file. Missing data fails the step (fail
+  closed). Unit tests: `python3 -I -m unittest discover -s tests/load -p test_collect.py`.
+- `tests/sipp/uac_voicejev.xml`: the Via branch of INVITE and ACK includes `[call_number]`; with only the per-run
   `@RUN@` every call of one SIPp run would reuse a branch and the engine would answer later calls as retransmissions.
-  Call-IDs are unique per call through `-cid_str "<run>-%u@%s"`.
-- Definitions: *started* = SIPp "Total Calls created"; *booked %* = call logs with `reason=booked` / started (a call
-  without a log counts against it); *completed* = delta of `voiceapp_calls_total` (all reasons); CPU % is the p95 of 1 s
-  pidstat samples per process where 100 = one core (so "call-engine under 70%" means 70% of one core; call-engine now also
-  does SIP, and the 70% threshold is unchanged); RSS is the peak.
-  `sip_rejects_total` (replaces the old RTP-timeout counter, which call-engine does not export) and `playout_dropped_frames_total` are engine counters registered at 0 on startup (a counter absent from a
-  successful scrape still means 0, for older builds). Scrapes are written atomically (temp file, moved only on success); a failed, empty or sample-less
-  scrape is *no data* and fails the step (exception, kept as a fallback for older builds that registered counters lazily: an empty *before* scrape of a freshly
-  started engine is a zero baseline; the current call-engine registers its counters at 0, so this is not exercised). A counter going backwards between the two scrapes (process restart) fails it too.
-  Booked % above 100 is a data error and fails. If the SIPp output cannot be parsed, *started* falls back to 3N (the
-  `-m` value). Percentiles use linear interpolation between ranks; with few samples p95 interpolates the top two.
+  Call-IDs are unique per call through `-cid_str "<run>-%u@%s"` (`<run>h<i>-...` per generator).
+- Definitions: *started* = SIPp "Total Calls created" summed over the generators (a generator that did not report
+  makes it fall back to 3N, so the step fails), plus the outbound calls the Calls API accepted (201); *expected %* = call
+  logs with the scenario's expected reason / its started calls (a call without a log counts against it); *completed* =
+  delta of `voiceapp_calls_total` (all reasons); CPU % is the p95 of 1 s pidstat samples where 100 = one core, judged
+  as a fraction of the box (media-engine below 70% of the engine box's cores, so 280% on 4 cores; media-engine also does
+  SIP); RSS is the peak.
+  `sip_rejects_total` and `playout_dropped_frames_total` are engine counters registered at 0 on startup (a counter absent
+  from a successful scrape still means 0). Scrapes are written atomically (temp file, moved only on success); a failed,
+  empty or sample-less scrape is *no data* and fails the step (an empty *before* scrape of a freshly started engine is a
+  zero baseline). A counter going backwards between the two scrapes (process restart) fails it too. Expected % above 100
+  is a data error and fails. Percentiles use linear interpolation between ranks; with few samples p95 interpolates the
+  top two.
 
 ## Pass criteria (per step)
 
-At least 99% of calls `booked`; `sip_rejects_total` not increasing; `playout_dropped_frames_total` not increasing; `rtp_packets_in_total` delta of at least 100 frames per started call (2 s of caller audio at 20 ms; catches answered calls whose RTP stopped, which replaces the old "0 RTP timeouts" check); speech end to decision p95
-under 800 ms (Pass 1, `mock`) or 1.5 s (Pass 2, real provider, `--pass 2`); call-engine CPU p95 under 70% of the box
-(`ENGINE_CORES` or the host's cores; 100% = one core); engine VAD healthy: `vad_chunks_skipped_total`, `vad_queue_overflow_total` and
-`vad_errors_total` not increasing (a counter the engine does not expose, e.g. VAD off, counts as 0; the table shows the skipped-chunk delta). Stop at the first
-failing step and record which service saturated first (`pidstat.txt`, `docker_stats.txt` in the step directory).
+Profile `local` (default): per scenario at least 99% of started calls end with the expected reason (inbound `booked`);
+`sip_rejects_total` not increasing; `playout_dropped_frames_total` not increasing; `rtp_packets_in_total` delta of at
+least 100 frames per started call (2 s of caller audio at 20 ms; catches answered calls whose RTP stopped); speech end to
+decision p95 under 800 ms (Pass 1, `mock`) or 1.5 s (Pass 2, real provider, `--pass 2`); media-engine CPU p95 under 70%
+of the box (`ENGINE_CORES` or the host's cores; 100% = one core); engine VAD healthy: `vad_chunks_skipped_total`,
+`vad_queue_overflow_total` and `vad_errors_total` not increasing (a counter the engine does not expose, e.g. VAD off,
+counts as 0). Outbound steps also fail on any outbound POST error and on 429s above 1% of the attempts.
+Profile `aws` (multi-box rig): the same, with decision p95 <= 1.5 s, first prompt p95 <= 1 s (inbound calls only), app
+box (voice-app + Decision Engine) CPU p95 <= 80% of its cores, and both box sizes required. Stop at the first failing
+step and record which service saturated first (`pidstat.txt`, `docker_stats.txt` in the step directory).
 
 ## Local smoke run on the single call-engine service (laptop, NOT the target rig), current
 

@@ -90,7 +90,7 @@ Set in `.env` (or the shell; the shell wins):
 | `MEDIA_BIND_IP` | unset (= the `SIP_BIND` IP) | Interface address the RTP sockets bind to; must be an address of this host or `0.0.0.0`. Never the Elastic IP |
 | `RTP_PORT_MIN`/`RTP_PORT_MAX` | `20000`/`20999` | even ports |
 | `RTP_TIMEOUT_SECS` | `30` | Hang up (BYE) an answered call whose RTP stopped, or never started, for this long; app gets `call:status completed`. Not while the peer holds the call (sendonly/inactive). RTP only. `0` disables. See below |
-| `CALL_ENGINE_HEALTH` | `127.0.0.1:9001` | health/metrics, keep private |
+| `MEDIA_ENGINE_HEALTH` | `127.0.0.1:9001` | health/metrics, keep private (the old name `CALL_ENGINE_HEALTH` is still read when this is unset; deprecated) |
 | `SESSION_EXPIRES`/`MIN_SE` | `1200`/`90` | RFC 4028 session timer, seconds |
 
 ```bash

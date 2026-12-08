@@ -32,7 +32,8 @@ services:
       - RTP_PORT_MIN
       - RTP_PORT_MAX
       - RTP_TIMEOUT_SECS
-      - CALL_ENGINE_HEALTH
+      - MEDIA_ENGINE_HEALTH
+      - CALL_ENGINE_HEALTH      # deprecated pre-rename name, read only when MEDIA_ENGINE_HEALTH is unset
       - APP_ROUTES
       - SESSION_EXPIRES
       - MIN_SE

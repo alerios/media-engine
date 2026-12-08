@@ -30,8 +30,12 @@ tests/{sipp,e2e,load,docs}   deploy/compose   docs/{api,decisions,load,runbooks}
 - Rust via rustup (user-level); `rust-toolchain.toml` pins the exact version. `export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH`.
 - Tools: `cargo install cargo-deny --locked`; docker, sox and uv are expected on the PATH. sipp runs as a container (below).
   baresip is NOT installed (needs sudo/apt); use sipp or another softphone for manual calls.
+- Upgrading from the pre-rename `call-engine` service: run `docker compose -f deploy/compose/docker-compose.yml down
+  --remove-orphans` once (old checkout, or the new one) before starting `media-engine`; an orphaned `call-engine`
+  container on the host network holds 5060, the RTP ports and 9001. The log `service` field is now `media-engine`.
 - `cp .env.example .env` (gitignored). `.env` holds only engine settings: `SIP_BIND`, `SIP_ADVERTISE_IP`,
-  `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `CALL_ENGINE_HEALTH`, `APP_ROUTES`,
+  `MEDIA_BIND_IP`, `RTP_PORT_MIN`, `RTP_PORT_MAX`, `RTP_TIMEOUT_SECS`, `MEDIA_ENGINE_HEALTH` (health/metrics bind;
+  the pre-rename `CALL_ENGINE_HEALTH` is still read when it is unset, with a deprecation warning), `APP_ROUTES`,
   `SESSION_EXPIRES`, `MIN_SE`, plus the optional anchoring/fork/Calls API block (below) and the optional outbound block
   (`OUTBOUND_PROXY_URI`, `OUTBOUND_TO_ALLOW` IPs/CIDRs, `OUTBOUND_MAX_CONCURRENT` default 100, `OUTBOUND_CPS` default 10;
   on when the proxy (proxy mode) or the allowlist (direct mode) is set; setting both is refused), and the optional engine VAD

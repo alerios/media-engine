@@ -10,7 +10,7 @@ VOICE_JEV_DIR="$(cd "${VOICE_JEV_DIR:-../voice-jev}" && pwd)" || { echo "VOICE_J
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 export E2E_SIP_PORT="${E2E_SIP_PORT:-5060}"
 export SIP_BIND="127.0.0.1:${E2E_SIP_PORT}" SIP_ADVERTISE_IP=127.0.0.1
-export CALL_ENGINE_HEALTH=127.0.0.1:9001
+export MEDIA_ENGINE_HEALTH=127.0.0.1:9001
 export RTP_PORT_MIN="${RTP_PORT_MIN:-20000}" RTP_PORT_MAX="${RTP_PORT_MAX:-20999}"
 export APP_ROUTES='{"*":"ws://127.0.0.1:8100/app","outbound":"ws://127.0.0.1:8100/app"}'
 DECISION_PROFILE="${DECISION_PROFILE:-mock-default}"

@@ -93,6 +93,13 @@ cp .env.example .env                   # set SIP_ADVERTISE_IP and APP_ROUTES
 docker compose -f deploy/compose/docker-compose.yml up --build media-engine
 ```
 
+Upgrading from a checkout where the service was still called `call-engine`: its old compose container keeps running as an
+orphan on the host network and holds SIP 5060, the RTP ports and 9001, so `media-engine` cannot bind. Remove it once
+before pulling: `docker compose -f deploy/compose/docker-compose.yml down --remove-orphans` (with the old checkout, or with
+`--remove-orphans` from the new one; add `-p <project>` if you started it under another project name). Rename
+`CALL_ENGINE_HEALTH` to `MEDIA_ENGINE_HEALTH` in your `.env` (the old name still works, with a warning), and update log
+queries keyed on the `service` field (`call-engine` is now `media-engine`).
+
 `APP_ROUTES` maps the dialled number (or `*`) to your app's WebSocket URL. For an AI voice agent, run
 [voice-jev](https://github.com/alerios/voice-jev) next to it with `tests/e2e/run_voicejev_local.sh`.
 [AGENTS.md](AGENTS.md) has every setting, port and constraint.

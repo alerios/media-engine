@@ -122,7 +122,7 @@ STATUS=0; PIDS=(); BG=()
 if [ "$STACK" = 1 ]; then
   VOICE_JEV_DIR="$(cd "${VOICE_JEV_DIR:-../voice-jev}" && pwd)" || { echo "VOICE_JEV_DIR not found" >&2; exit 1; }
   export SIP_BIND="127.0.0.1:${E2E_SIP_PORT}" SIP_ADVERTISE_IP=127.0.0.1
-  export CALL_ENGINE_HEALTH=127.0.0.1:9001
+  export MEDIA_ENGINE_HEALTH=127.0.0.1:9001
   export RTP_PORT_MIN="${RTP_PORT_MIN:-20000}" RTP_PORT_MAX="${RTP_PORT_MAX:-20999}"
   export APP_ROUTES='{"*":"ws://127.0.0.1:8100/app"}'
 fi
