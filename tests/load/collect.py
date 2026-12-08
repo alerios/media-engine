@@ -383,7 +383,12 @@ def judge(row, pass_no=1, limits=None):
         fails.append(f"decision p95 {d95:.0f} ms {'>' if inc else '>='} {limit:g} ms")
     fp_limit = lim.get("first_prompt_p95_ms")
     if fp_limit is not None:
-        fp95 = row.get("first_prompt_p95_ms")
+        # Judged on inbound calls only: an outbound call's first prompt waits for the callee's greeting by design
+        # (person: speech then 1.2 s of silence; voicemail: the beep), so it is reported per scenario, not gated.
+        inbound = (row.get("scenarios") or {}).get("inbound")
+        fp95 = inbound.get("first_prompt_p95_ms") if inbound is not None else row.get("first_prompt_p95_ms")
+        if fp95 is None and inbound is not None and not inbound.get("started"):
+            fp95 = 0.0                          # an outbound-only step has no inbound first prompt to judge
         if fp95 is None:
             fails.append("first prompt p95: no data")
         elif _over(fp95, fp_limit, inc):

@@ -655,7 +655,9 @@ class Scenarios(unittest.TestCase):
                 self.assertEqual(collect.main(["--profile", "aws", "--no-write", t]), 1)
                 self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--no-write", t]), 0)
                 self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--engine-cores", "4", "--no-write", t]), 1)
-                self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--first-prompt-p95-ms", "500", "--no-write", t]), 1)
+                # first prompt is judged on inbound calls only (400 ms here); the outbound person calls (600 ms) are not gated
+                self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--first-prompt-p95-ms", "500", "--no-write", t]), 0)
+                self.assertEqual(collect.main(["--profile", "aws", "--app-cores", "96", "--first-prompt-p95-ms", "300", "--no-write", t]), 1)
 
     def test_one_host_missing_worker_scrape_is_no_data(self):
         with tempfile.TemporaryDirectory() as t:
