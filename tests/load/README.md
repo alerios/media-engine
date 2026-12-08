@@ -10,7 +10,8 @@ Generic tooling; nothing here names an account, host or company. Python tests: `
 | `collect.py` | Judges each `step-<N>` directory and writes `summary.{md,json}`. |
 | `outbound_uas.sh` | Starts the called parties (SIPp UAS, one process per clip per host) and writes the targets file. |
 | `outbound_driver.py` | Keeps C outbound calls up through `POST /v1/calls` at <= R calls/s. |
-| `sipp_ssh.sh` | Sourced helpers: pluggable remote command, splitting N over G generators, ssh sipp for one host. |
+| `sipp_ssh.sh` | Sourced helpers: pluggable remote command, splitting N over G generators, ssh sipp for one host, totals over the generator logs. |
+| `remote_pidstat.sh` | `start`/`stop` pidstat on another box (the app box) for one step and fetch its files into `step-<N>/hosts/<name>/`. |
 | `../sipp/uas_callee.xml` | The called party scenario (`@PCAP@`, `@ANSWER_MS@`, `@BYE_WAIT_MS@`). |
 
 ## Several load generators (inbound)
@@ -18,14 +19,30 @@ Generic tooling; nothing here names an account, host or company. Python tests: `
 ```
 SIPP_HOSTS="gen1 gen2 gen3 gen4" SIPP_LOCAL_IPS="<ip1> <ip2> <ip3> <ip4>" \
 SIPP_REMOTE_DIR=/opt/media-engine SIPP_TARGET=<engine-ip>:5060 LOAD_REMOTE_CMD="my-run-on" \
+ENGINE_CORES=<engine box cores> APP_CORES=<app box cores> \
+STEP_START_HOOK='bash tests/load/remote_pidstat.sh start app /tmp/lp-$STEP_N 1 voice-app=8100 decision-engine=8088' \
+STEP_END_HOOK='bash tests/load/remote_pidstat.sh stop app /tmp/lp-$STEP_N "$STEP_DIR/hosts/app"' \
+VOICEAPP_METRICS_URL=http://<app-ip>:8100/metrics CALLS_DIR=<local copy of the app box's call logs> \
   bash tests/load/load_ladder.sh --no-stack --profile aws provider 100 250 500
 ```
+
+The ladder samples CPU only on the box it runs on (the engine box here). Each step is judged right after it ends, so the
+app box's pidstat must be in the step dir by then: `STEP_START_HOOK` / `STEP_END_HOOK` run before the load and after it
+(before the call logs are copied from `CALLS_DIR` and before the judgement; append a sync of the app box's call logs into
+`CALLS_DIR` to the end hook if they are not on a shared mount), and `remote_pidstat.sh` starts pidstat on the app box through `LOAD_REMOTE_CMD` (pids found by
+listening port; one `voice-app=<port>` per worker) and copies `procs.tsv` + `pidstat.txt` into `hosts/app/`. Without them
+every aws step fails "app box CPU: no data". The alternative is `--no-stop-at-first-fail`, then copying each box's files
+into `step-<N>/hosts/<name>/` and running `collect.py --profile aws <results>` by hand. `--profile aws` refuses to start
+without `ENGINE_CORES` and `APP_CORES` (or `--engine-cores` / `--app-cores` in `COLLECT_ARGS`): the ladder box's `nproc`
+is neither box. A non-zero exit of any step hook fails the step (`hook_rc` in meta.json).
 
 N, the rate and 3N are split over the hosts (remainder to the first ones, at least 1 call/s each); one sipp per host runs
 in parallel, with Call-IDs `<run>h<i>-...`. `LOAD_REMOTE_CMD` is any command taking `<host> '<shell command>'` (default
 `ssh -o BatchMode=yes -o ConnectTimeout=10 --`, so an SSM wrapper script works too). The scenario XML travels inside the
 command; the generators need sipp with pcap support, CAP_NET_RAW and a checkout of this repo (the pcaps).
-`LOAD_REMOTE_ECHO=1` prints the commands instead of running them.
+`LOAD_REMOTE_ECHO=1` prints the commands instead of running them. Each generator's exit code goes to `sipp.<i>.rc`; a
+generator whose log has no final "Total Calls created" (ssh failed, host down) fails the step ("load generators: 3 of 4
+reported") instead of shrinking the started count.
 
 ## Outbound (called parties and driver)
 
@@ -42,7 +59,11 @@ bash tests/load/outbound_uas.sh stop
 - `targets.txt` is `<scenario> sip:callee@<address>:<port>` per line, rotated in order: the file sets the clip mix and the
   spread over hosts. Engine side, direct mode needs `OUTBOUND_TO_ALLOW` to cover the UAS addresses (no proxy); set
   `OUTBOUND_MAX_CONCURRENT` / `OUTBOUND_CPS` above the driver's C and R.
-- The token is read from the environment variable named by `--token-env` (default `CALLS_API_TOKEN`) and never printed.
+- The token is read from the environment variable named by `--token-env` (default `CALLS_API_TOKEN`) and never printed;
+  redirects are not followed. `--out` is truncated at start.
+- Rate: the token bucket refills by elapsed time, so R is reached above the 50 ms loop rate. POSTs are sequential, so the
+  ceiling is about 1 / POST latency; the summary's `achieved_cps` (accepted calls over the launch window) shows what was
+  reached, `peak_inflight` the concurrency.
 - A mixed ladder step: `STEP_HOOK_BG='python3 -I tests/load/outbound_driver.py ... --out "$STEP_DIR/outbound.jsonl" --duration 60'`
   runs the driver during every step (STEP_DIR and STEP_N are exported to it).
 
@@ -56,13 +77,18 @@ python3 -I tests/load/collect.py [--pass 1|2] [--profile local|aws] [--engine-pr
 - **Expected outcomes per scenario**: inbound (yes-book-it) -> `booked`; outbound `person` -> `booked`, `voicemail` and
   `voicemail-after-ringtone` -> `voicemail_left`, `screener` -> `screened`. Each scenario needs >= 99% of its started
   calls to end that way. Outbound calls are tied to their scenario by `step-<N>/outbound.jsonl` (the driver's `--out`)
-  matching the call log's `engineCallId`; every other call log is `inbound`. Refused attempts (429) are not started calls.
+  matching the call log's `engineCallId`; every other call log is `inbound`. Refused (429) and failed (any other non-201,
+  0 = no answer) attempts are not started calls, but they are counted per scenario (`refused`, `errors`) and in the row
+  (`outbound_attempts`, `outbound_refused`, `outbound_errors`): any error fails the step, and so do 429s above 1% of the
+  attempts (the driver then did not reach its C or R).
 - **Profiles**: `local` keeps today's values (speech end -> decision p95 < 0.8 s, `--pass 2`: 1.5 s; no first-prompt or app
   CPU rule). `aws`: decision p95 <= 1.5 s, first prompt p95 <= 1 s, app box CPU p95 <= 80% of the box. The two flags
-  override either profile.
+  override either profile. First prompt is judged on inbound calls only; a step with no inbound scenario (outbound only)
+  has no first prompt limit (outbound first prompts wait for the callee's greeting by design and are only reported).
 - **CPU as % of the box**: media-engine p95 of the pidstat %CPU (100 = one core) must stay below 70% of the box
-  (`--engine-cores`, else `cores` in meta.json, else this machine's); the app box is voice-app + decision-engine summed per
-  sample, p95 <= 80% of `--app-cores` / `app_cores`. The aws profile fails closed when the app cores are unknown.
+  (`--engine-cores`, else `cores` in meta.json; the local profile then falls back to this machine's count); the app box is
+  voice-app + decision-engine summed per sample, p95 <= 80% of `--app-cores` / `app_cores`. The aws profile fails closed
+  when either core count is unknown. Samples missing a process (or a worker) are left out of the box sums.
 - **Latency metrics** come from the voice-app call logs, for every call and every decision on any path: speech end ->
   decision (`turns[].timing.speechEndToDecisionMs`) and first prompt (`first_prompt_ms`; voice-app defines it: answer to
   first bot audio on the person path, greeting end to message start on voicemail). Per scenario p50/p95 are reported.

@@ -133,7 +133,7 @@ class Judge(unittest.TestCase):
                 times = ["10:00:01", "10:00:02", "10:00:03"]
                 (d / "pidstat.txt").write_text(pidstat_lines([(tm, 21, cpu, 1000, "media-engine") for tm in times]))
                 row = collect.build_row(d)
-            self.assertEqual(row["cores"], 4)
+            self.assertIsNone(row["cores"])          # the local profile falls back to os.cpu_count() when judging
             self.assertEqual(row["cpu"]["media-engine"]["p95"], cpu)
             cpu_reasons = [w for w in row["fail_reasons"] if w.startswith("media-engine CPU")]
             self.assertEqual(not cpu_reasons, passes, cpu)
@@ -568,7 +568,7 @@ class AwsProfile(unittest.TestCase):
 class Scenarios(unittest.TestCase):
     """Outbound steps: call logs are tied to a scenario through engineCallId <-> outbound.jsonl callId."""
 
-    def write(self, root, inbound, outbound, *, hosts=False, app_cores=None, cores=32):
+    def write(self, root, inbound, outbound, *, hosts=False, app_cores=None, cores=32, refused=0, errors=0):
         """inbound: list of reasons; outbound: list of (scenario, reason) -> one 201 line and one call log each."""
         d = Path(root) / "step-100"
         (d / "calls").mkdir(parents=True)
@@ -602,7 +602,8 @@ class Scenarios(unittest.TestCase):
             (d / "calls" / f"{i}.json").write_text(json.dumps({"reason": r, "engineCallId": f"c{k}", "first_prompt_ms": 600,
                                                                   "turns": [{"timing": {"speechEndToDecisionMs": 500}}]}))
             i += 1
-        lines.append(json.dumps({"scenario": "person", "accepted": False, "status": 429}))   # refused: not a started call
+        lines += [json.dumps({"scenario": "person", "accepted": False, "status": 429})] * refused   # refused: not started
+        lines += [json.dumps({"scenario": "voicemail", "accepted": False, "status": 503})] * errors
         (d / "outbound.jsonl").write_text("\n".join(lines) + "\n")
         return d
 
@@ -692,6 +693,78 @@ class Scenarios(unittest.TestCase):
         self.assertIn("inbound 100.0; person 100.0", md)
         self.assertIn("Per scenario:", md)
         self.assertIn("first prompt p95 <= 1000 ms", md)
+
+    def test_refused_and_failed_posts_are_counted_and_fail_the_step(self):
+        out = [("person", "booked")] * 199 + [("voicemail", "voicemail_left")]
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 2, out, refused=2)          # 2 of 202 attempts = 0.99%: within the threshold
+            row = collect.build_row(d)
+        self.assertEqual((row["outbound_attempts"], row["outbound_refused"], row["outbound_errors"]), (202, 2, 0))
+        self.assertEqual(row["scenarios"]["person"]["refused"], 2)
+        self.assertEqual(row["fail_reasons"], [])
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 2, out, refused=3)          # 3 of 203 = 1.5%
+            row = collect.build_row(d)
+        self.assertEqual(row["fail_reasons"], ["outbound 429 refused 3/203 (1.5%) > 1%"])
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 2, out, errors=1)           # one 503: any non-201/429 fails
+            row = collect.build_row(d)
+        self.assertEqual(row["scenarios"]["voicemail"]["errors"], 1)
+        self.assertEqual(row["fail_reasons"], ["outbound POST errors 1 (non-201/429 answers) > 0"])
+
+    def test_scenario_with_only_refused_attempts_is_no_data(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"], [], errors=2)
+            row = collect.build_row(d)
+        self.assertEqual(row["scenarios"]["voicemail"]["started"], 0)
+        self.assertIn("voicemail voicemail_left%: no data", row["fail_reasons"])
+
+    def test_outbound_only_step_skips_first_prompt(self):
+        # aws profile, no inbound scenario: the outbound first prompts (5 s here) are not gated
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, [], [("voicemail", "voicemail_left")] * 3, app_cores=96)
+            for f in (d / "calls").glob("*.json"):
+                log = json.loads(f.read_text())
+                log["first_prompt_ms"] = 5000
+                f.write_text(json.dumps(log))
+            meta = json.loads((d / "meta.json").read_text())
+            del meta["calls_expected"]
+            (d / "meta.json").write_text(json.dumps(meta))
+            row = collect.build_row(d, 1, collect.resolve_limits(1, "aws"))
+        self.assertNotIn("inbound", row["scenarios"])
+        self.assertEqual(row["first_prompt_p95_ms"], 5000.0)
+        self.assertEqual(row["fail_reasons"], [])
+
+    def test_missing_generator_and_failed_hook_fail_the_step(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"] * 3, [])
+            meta = json.loads((d / "meta.json").read_text())
+            meta.update(sipp_generators_expected=4, sipp_generators_reporting=3, hook_rc={"bg": 0, "end": 2})
+            (d / "meta.json").write_text(json.dumps(meta))
+            row = collect.build_row(d)
+        self.assertEqual(row["fail_reasons"], ["load generators: 3 of 4 reported their calls (see sipp.<i>.log)",
+                                               "step hook end exited 2"])
+
+    def test_aws_needs_engine_cores(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"], [], cores=None, app_cores=96)
+            row = collect.build_row(d, 1, collect.resolve_limits(1, "aws"))
+            self.assertEqual(row["fail_reasons"], ["engine cores: not given (meta cores or --engine-cores)"])
+            row = collect.build_row(d, 1, collect.resolve_limits(1, "aws"), engine_cores=32)
+            self.assertEqual(row["fail_reasons"], [])
+
+    def test_per_host_scrapes_are_paired_within_the_host(self):
+        # host app: before only; host engine: after only -> 1 before and 1 after overall, but no host has a pair
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, ["booked"], [], hosts=True)
+            (d / "hosts" / "app" / "metrics" / "voice-app.after.prom").rename(d / "hosts" / "engine" / "metrics" / "voice-app.after.prom")
+            row = collect.build_row(d)
+        self.assertIsNone(row["calls_completed"])
+
+    def test_app_box_drops_incomplete_samples(self):
+        ps = {"voice-app": {"time": ["t1", "t2", "t3"], "cpu": [100.0, 100.0, 50.0], "npids": [2, 2, 1], "expected_pids": 2},
+              "decision-engine": {"time": ["t1", "t3"], "cpu": [10.0, 10.0], "npids": [1, 1], "expected_pids": 1}}
+        self.assertEqual(collect.app_box_series(ps), [110.0])     # t2 lacks decision-engine, t3 lacks a voice-app worker
 
 
 class FakeCallsApi:
@@ -810,6 +883,60 @@ class OutboundDriver(unittest.TestCase):
             api.close()
         self.assertEqual(rc, 1)
 
+    def test_rate_reaches_r_above_the_loop_rate(self):
+        # fake clock: 35/s for 10 s must place about 350 calls (the old burst-1 bucket capped it at 1 per 50 ms loop = 200)
+        class Clock:
+            t = 0.0
+
+        class Fake:
+            n = 0
+
+            def call(self, method, path, body=None):
+                if method == "GET":
+                    return 200, [{"callId": f"c{k}", "state": "dialing"} for k in range(self.n)]
+                self.n += 1
+                return 201, {"callId": f"c{self.n - 1}"}
+
+        def sleep(s):
+            Clock.t += s
+        stats = outbound_driver.run(Fake(), [("person", "sip:a@192.0.2.1")], 100000, 35.0, 10.0, None, None, "outbound", 30,
+                                    None, drain_secs=0.0, clock=lambda: Clock.t, sleep=sleep)
+        self.assertGreaterEqual(stats["accepted"], 345)
+        self.assertLessEqual(stats["accepted"], 352)
+        self.assertAlmostEqual(stats["achieved_cps"], 35.0, delta=0.6)
+
+    def test_out_is_truncated_and_redirects_are_not_followed(self):
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            seen = []
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                Redirect.seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(307)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            api = outbound_driver.Api(f"http://127.0.0.1:{srv.server_address[1]}", self.TOKEN)
+            self.assertEqual(api.call("POST", "/v1/calls", {})[0], 307)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual([p for p, _ in Redirect.seen], ["/v1/calls"])
+        api = FakeCallsApi(life=0.05)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                (Path(t) / "outbound.jsonl").write_text('{"stale": 1}\n' * 5)
+                rc, _, _, recs = self.run_main(api, t, "--calls", "2", "--rate", "100", "--total", "2", "--duration", "20")
+        finally:
+            api.close()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(recs), 2)
+
     def test_usage_errors(self):
         with tempfile.TemporaryDirectory() as t, contextlib.redirect_stderr(io.StringIO()):
             with unittest.mock.patch.dict(os.environ, {}, clear=True):
@@ -905,6 +1032,93 @@ class MultiGenerator(unittest.TestCase):
             self.assertIn("-r 1", logs[0].read_text())
             self.assertIn("-l 1", logs[1].read_text())
             self.assertFalse(logs[2].exists())                      # 0 calls for the third generator: nothing started
+
+    def test_sipp_total_needs_every_generator(self):
+        with tempfile.TemporaryDirectory() as t:
+            logs = []
+            for i, created in enumerate(("750", "750", None, "750")):
+                f = Path(t) / f"sipp.{i}.log"
+                f.write_text(f"  Total Calls created  |  0  |  {created}\n" if created else "ssh: connect to host g3: No route to host\n")
+                logs.append(str(f))
+            files = " ".join(logs)
+            r = self.bash(f'echo "[$(sipp_total "Total Calls created" 4 {files})]"; echo "[$(sipp_reporting {files})]"; '
+                          f'echo "[$(sipp_total "Total Calls created" 3 {logs[0]} {logs[1]} {logs[3]})]"; '
+                          f'echo "[$(sipp_generators 1000 "g1 g2 g3 g4")] [$(sipp_generators 2 "a b c")]"')
+        self.assertEqual(r.stdout.splitlines(), ["[]", "[3]", "[2250]", "[4] [2]"], r.stderr)
+
+    def test_run_sipp_hosts_records_each_generator_rc(self):
+        with tempfile.TemporaryDirectory() as t:
+            xml = Path(t) / "x.xml"
+            xml.write_text("<scenario/>")
+            plug = Path(t) / "plug.sh"
+            plug.write_text('#!/bin/bash\n[ "$1" = bad ] && { echo "ssh: no route" >&2; exit 255; }\necho ok\n')
+            plug.chmod(0o755)
+            r = self.bash(f'run_sipp_hosts "g1 bad" "" 1.1.1.1 60 {xml} /r T:1 RUN 10 2 30 {t}/s; echo rc=$?', {"LOAD_REMOTE_CMD": str(plug)})
+            self.assertIn("rc=255", r.stdout, r.stderr)
+            self.assertEqual((Path(t) / "s.0.rc").read_text().strip(), "0")
+            self.assertEqual((Path(t) / "s.1.rc").read_text().strip(), "255")
+
+
+class RemotePidstat(unittest.TestCase):
+    """remote_pidstat.sh through the `local` host, with fake ss / pidstat on the PATH."""
+    SCRIPT = Path(__file__).resolve().parent / "remote_pidstat.sh"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        (t / "bin").mkdir()
+        (t / "bin" / "ss").write_text('#!/bin/sh\ncase "$*" in *":8100"*) echo \'LISTEN users:(("py",pid=4100,fd=3))\';; '
+                                      '*":8088"*) echo \'LISTEN users:(("uv",pid=4088,fd=3))\';; esac\n')
+        (t / "bin" / "pidstat").write_text('#!/bin/sh\necho "# Time PID %CPU args=$*"; exec sleep 30\n')
+        for f in (t / "bin").iterdir():
+            f.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{t / 'bin'}:{os.environ['PATH']}")
+        self.t = t
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_script(self, *args):
+        return subprocess.run(["bash", str(self.SCRIPT), *args], capture_output=True, text=True, timeout=30, env=self.env)
+
+    def test_start_then_stop_fetches_the_files(self):
+        r = self.run_script("start", "local", str(self.t / "remote"), "1", "voice-app=8100", "decision-engine=8088")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pid = int((self.t / "remote" / "pidstat.pid").read_text())
+        time.sleep(0.2)
+        r = self.run_script("stop", "local", str(self.t / "remote"), str(self.t / "dest"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.t / "dest" / "procs.tsv").read_text(), "voice-app\t4100\ndecision-engine\t4088\n")
+        self.assertIn("args=-h -u -r -p 4100,4088 1", (self.t / "dest" / "pidstat.txt").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_missing_listener_and_missing_files_fail(self):
+        r = self.run_script("start", "local", str(self.t / "remote"), "1", "voice-app=8100", "x=9999")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no listener on TCP 9999", r.stderr)
+        self.assertFalse((self.t / "remote" / "pidstat.pid").exists())
+        r = self.run_script("stop", "local", str(self.t / "nothing"), str(self.t / "dest"))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.run_script("start", "local", "relative/dir", "1", "a=1").returncode, 2)
+        self.assertEqual(self.run_script("start", "local", "/tmp/x", "1", "a;b=1").returncode, 2)
+
+
+class LadderOptions(unittest.TestCase):
+    LADDER = Path(__file__).resolve().parent / "load_ladder.sh"
+
+    def test_aws_profile_needs_explicit_box_sizes(self):
+        def run(**env):
+            e = {k: v for k, v in os.environ.items() if k not in ("ENGINE_CORES", "APP_CORES", "COLLECT_ARGS")}
+            return subprocess.run(["bash", str(self.LADDER), "--no-stack", "--profile", "aws", "prov", "10"], capture_output=True,
+                                  text=True, timeout=30, env=dict(e, **env))
+        r = run()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs ENGINE_CORES", r.stderr)
+        r = run(ENGINE_CORES="8")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs APP_CORES", r.stderr)
+        self.assertEqual(run(ENGINE_CORES="8", APP_CORES="x").returncode, 2)
 
 
 class OutboundUas(unittest.TestCase):
