@@ -1566,6 +1566,36 @@ sequenceDiagram
       <li>Docs: <code>docs/api/openapi.json</code> and <code>docs/api/media-stream.asyncapi.yaml</code>.</li>
     </ul></div>
   </div>
+  <h3 id="amd-calls">Four recorded answering-machine calls</h3>
+  <p class="lede2">media-engine places each call with <code>POST /v1/calls</code>; a SIPp called party plays a real answer recording, and voice-app's <code>outbound_amd</code> dialogue asks Gemini who answered. The decision only listens to the called party, so the bot's lines are mock TTS: a 440 Hz tone as long as the line (the solid blocks in the bot track). Waveforms and spectrogram are rendered from the packet capture, with SIP and decision events as captions.</p>
+  <div class="tbl"><table style="min-width:560px">
+    <tr><th>Answer clip</th><th>Decision (probability)</th><th>Speech end to decision</th><th>Outcome</th></tr>
+    <tr><td><code>person_yes</code></td><td>person (0.93), then yes (0.99)</td><td class="num">923 ms, 744 ms</td><td><code>booked</code></td></tr>
+    <tr><td><code>voicemail</code></td><td>machine (0.82)</td><td class="num">898 ms</td><td><code>voicemail_left</code></td></tr>
+    <tr><td><code>voicemail-after-ringtone</code></td><td>machine (0.79)</td><td class="num">1,309 ms</td><td><code>voicemail_left</code></td></tr>
+    <tr><td><code>screener</code></td><td>screener (0.97), then screener (0.86)</td><td class="num">1,066 ms, 831 ms</td><td><code>screened</code></td></tr>
+  </table></div>
+  <details class="more" open><summary>All four calls back to back <small>demo_amd_all_calls.mp4 · 75 s</small></summary><div class="in">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_all_calls.mp4"></video>
+      <figcaption>Called party on top (blue), bot below (orange, mock TTS tone). Press play for sound.</figcaption></figure>
+  </div></details>
+  <details class="more"><summary>Person → booked <small>demo_amd_person_yes.mp4</small></summary><div class="in">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_person_yes.mp4"></video>
+      <figcaption>who = person 0.93 (923 ms after speech end), then confirm = yes 0.99; booked. 23 s.</figcaption></figure>
+  </div></details>
+  <details class="more"><summary>Voicemail → message left <small>demo_amd_voicemail.mp4</small></summary><div class="in">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_voicemail.mp4"></video>
+      <figcaption>who = machine 0.82 (898 ms); the bot waits for the greeting to end and leaves its message. 15 s.</figcaption></figure>
+  </div></details>
+  <details class="more"><summary>Voicemail after a ringtone → message left <small>demo_amd_voicemail-after-ringtone.mp4</small></summary><div class="in">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_voicemail-after-ringtone.mp4"></video>
+      <figcaption>who = machine 0.79 (1,309 ms). 16 s.</figcaption></figure>
+  </div></details>
+  <details class="more"><summary>Call screener → screened <small>demo_amd_screener.mp4</small></summary><div class="in">
+    <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_screener.mp4"></video>
+      <figcaption>who = screener 0.97 (1,066 ms); the bot names itself, the screener answers again: screener 0.86 (831 ms); screened. 21 s.</figcaption></figure>
+  </div></details>
+  <p class="small">These calls used Gemini as the decision model; the load test on slide 11 used Clef-omni on a GPU with the same dialogue, and its evidence files are linked there.</p>
 </section>
 
 <section class="slide" id="load">
@@ -1662,7 +1692,7 @@ sequenceDiagram
     <tr><td>screener</td><td class="num">691</td><td><code>screened</code></td><td class="num">691 (100%)</td><td class="num">201 / 358 / 568 ms</td></tr>
     <tr><td>voicemail</td><td class="num">691</td><td><code>voicemail_left</code></td><td class="num">691 (100%)</td><td class="num">343 / 385 / 523 ms</td></tr>
   </table></div>
-  <p class="small">In these runs a person is held (<code>agent_hold</code>) instead of booked, so each call stays up long enough to count toward the concurrency. Engine counters over the 2,000-call step: 2,000 outbound calls answered, 4,000 VAD utterances, 56,487,026 VAD chunks in 696,363 batches.</p>
+  <p class="small">One recorded call per answer clip, with video, is on <a href="#amd-calls">slide 9</a>. In these runs a person is held (<code>agent_hold</code>) instead of booked, so each call stays up long enough to count toward the concurrency. Engine counters over the 2,000-call step: 2,000 outbound calls answered, 4,000 VAD utterances, 56,487,026 VAD chunks in 696,363 batches.</p>
   <details class="more"><summary>Download the evidence files <small>CSV and JSON</small></summary><div class="in">
     <ul>
       <li>2,000 held calls: <a href="evidence/2026-12-09/amd-2000/calls.csv">calls.csv</a> (one row per call) · <a href="evidence/2026-12-09/amd-2000/timeseries.csv">timeseries.csv</a> (calls up, engine cores, RSS and box CPU per second) · <a href="evidence/2026-12-09/amd-2000/summary.json">summary.json</a></li>
