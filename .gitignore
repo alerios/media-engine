@@ -8,3 +8,6 @@ __pycache__/
 .superpowers/
 .claude/
 models/
+
+# padded clips for the outbound UAS (tests/load/outbound_uas.sh, UAS_PAD_SECS)
+tests/sipp/pcap/.padded/

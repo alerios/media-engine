@@ -14,6 +14,8 @@ Generic tooling; nothing here names an account, host or company. Python tests: `
 | `remote_pidstat.sh` | `start`/`stop` pidstat on another box (the app box) for one step and fetch its files into `step-<N>/hosts/<name>/`. |
 | `../sipp/uas_callee.xml` | The called party scenario (`@PCAP@`, `@ANSWER_MS@`, `@BYE_WAIT_MS@`). |
 
+`meta.json` may carry `min_peak_calls` (int): the step fails when the peak of simultaneous calls (from the call logs' `startedAt`/`endedAt`, reported as `peak_calls`) is lower; without it nothing is checked.
+
 ## Several load generators (inbound)
 
 ```
@@ -56,6 +58,12 @@ bash tests/load/outbound_uas.sh stop
 
 - Clips: `person` (person.wav + 10 s silence + yes-book-it.wav), `voicemail`, `voicemail-after-ringtone`, `screener` (the
   clip, then silence). Pcaps are in `tests/sipp/pcap` (see its README); ports are `UAS_BASE_PORT` + 0..3.
+- `UAS_PAD_SECS=N` (default 0): after its clip each called party sends N more seconds of PCMU silence (RTP continues the clip's
+  sequence numbers and timestamps), so the engine's `RTP_TIMEOUT_SECS` stays on during a long hold. Padded copies are made on each
+  UAS host in `tests/sipp/pcap/.padded/` (gitignored, via `tests/sipp/pcap/pad_pcap.py IN OUT SECONDS`). `UAS_BYE_WAIT_MS` must
+  exceed the longest call; with a pad and no explicit value it defaults to `(N + 60) * 1000`.
+- `collect.py --expect SCENARIO=REASON` (repeatable) overrides a scenario's expected end reason for that run, in the verdict,
+  the per-scenario rows and the criteria text, e.g. `--expect person=agent_hold`. Unknown scenarios and empty reasons are usage errors.
 - `targets.txt` is `<scenario> sip:callee@<address>:<port>` per line, rotated in order: the file sets the clip mix and the
   spread over hosts. Engine side, direct mode needs `OUTBOUND_TO_ALLOW` to cover the UAS addresses (no proxy); set
   `OUTBOUND_MAX_CONCURRENT` / `OUTBOUND_CPS` above the driver's C and R.

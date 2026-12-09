@@ -611,6 +611,45 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(collect.EXPECTED_REASONS, {"inbound": "booked", "person": "booked", "voicemail": "voicemail_left",
                                                     "voicemail-after-ringtone": "voicemail_left", "screener": "screened"})
 
+    def test_expect_override_changes_verdict_and_report(self):
+        out = [("person", "agent_hold")] * 50 + [("voicemail", "voicemail_left")] * 50
+        with tempfile.TemporaryDirectory() as t:
+            d = self.write(t, [], out)
+            default = collect.build_row(d)
+            self.assertFalse(default["pass"])                       # default: person must end booked
+            self.assertEqual(default["scenarios"]["person"]["expected_reason"], "booked")
+            row = collect.build_row(d, expect={"person": "agent_hold"})
+            self.assertTrue(row["pass"], row["fail_reasons"])
+            self.assertEqual(row["scenarios"]["person"]["expected_reason"], "agent_hold")
+            self.assertEqual(row["scenarios"]["voicemail"]["expected_reason"], "voicemail_left")   # others untouched
+            md = collect.render_markdown([row], expect={"person": "agent_hold"})
+            self.assertIn("person -> agent_hold", md)
+            self.assertIn("voicemail -> voicemail_left", md)
+            self.assertIn("person -> booked", collect.render_markdown([default]))
+            self.assertEqual(collect.EXPECTED_REASONS["person"], "booked")   # the module default is never mutated
+
+    def test_expect_cli_option(self):
+        out = [("person", "agent_hold")] * 10
+        with tempfile.TemporaryDirectory() as t:
+            self.write(t, [], out)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(collect.main([t, "--no-write"]), 1)
+                self.assertEqual(collect.main([t, "--no-write", "--expect", "person=agent_hold"]), 0)
+                self.assertEqual(collect.main([t, "--no-write", "--expect", "person=booked", "--expect", "person=agent_hold"]), 0)
+
+    def test_expect_rejects_bad_values(self):
+        for bad in ("person", "=x", "person=", "person= ", "nobody=booked"):
+            with self.assertRaises(ValueError, msg=bad):
+                collect.parse_expect([bad])
+        self.assertEqual(collect.parse_expect(["person=agent_hold", "screener=screened"]), {"person": "agent_hold", "screener": "screened"})
+        self.assertEqual(collect.parse_expect([]), {})
+        with tempfile.TemporaryDirectory() as t, contextlib.redirect_stderr(io.StringIO()):
+            self.write(t, [], [("person", "booked")])
+            for bad in ("nobody=x", "person="):
+                with self.assertRaises(SystemExit) as cm:
+                    collect.main([t, "--no-write", "--expect", bad])
+                self.assertEqual(cm.exception.code, 2)
+
     def test_mixed_step_passes_per_scenario(self):
         out = [("person", "booked")] * 3 + [("voicemail", "voicemail_left")] * 2 + [("voicemail-after-ringtone", "voicemail_left"), ("screener", "screened")]
         with tempfile.TemporaryDirectory() as t:
@@ -1152,8 +1191,29 @@ class OutboundUas(unittest.TestCase):
         self.assertIn(r"/srv/x\ y/tests/sipp", cmds[0])
         self.assertIn("-i h1 -mi h1", cmds[0])
 
+    def test_pad_secs_pads_pcaps_and_raises_bye_wait(self):
+        env = {"UAS_HOSTS": "h1", "UAS_REMOTE_DIR": "/srv/x", "UAS_PAD_SECS": "240"}
+        r = self.run_script("start", "--echo", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmds = [x for x in r.stdout.splitlines() if x.startswith("REMOTE ")]
+        self.assertEqual(len(cmds), 8)                                   # one pad + one start per clip
+        self.assertIn("pad_pcap.py tests/sipp/pcap/amd_person_yes_pcmu.pcap tests/sipp/pcap/.padded/amd_person_yes_pcmu_pad240.pcap 240", cmds[0])
+        import base64
+        xml = base64.b64decode(cmds[1].split("printf %s ")[1].split(" ")[0]).decode("latin-1")
+        self.assertIn("/srv/x/tests/sipp/pcap/.padded/amd_person_yes_pcmu_pad240.pcap", xml)
+        self.assertIn('timeout="300000"', xml)                           # (240 + 60) s
+        r = self.run_script("start", "--echo", env=dict(env, UAS_BYE_WAIT_MS="500000"))
+        self.assertIn(b"500000", base64.b64decode([x for x in r.stdout.splitlines() if x.startswith("REMOTE ")][1].split("printf %s ")[1].split(" ")[0]))
+
+    def test_default_pad_is_unchanged(self):
+        r = self.run_script("start", "--echo", env={"UAS_HOSTS": "h1"})
+        self.assertNotIn("pad_pcap", r.stdout)
+        self.assertEqual(len([x for x in r.stdout.splitlines() if x.startswith("REMOTE ")]), 4)
+
     def test_bad_usage(self):
         self.assertEqual(self.run_script("nope").returncode, 2)
+        self.assertEqual(self.run_script("targets", env={"UAS_PAD_SECS": "-1"}).returncode, 2)
+        self.assertEqual(self.run_script("targets", env={"UAS_PAD_SECS": ""}).returncode, 0)
         self.assertEqual(self.run_script("targets", env={"UAS_BASE_PORT": "x"}).returncode, 2)
 
     def test_pcaps_exist_for_every_clip(self):
@@ -1255,6 +1315,33 @@ class FourServiceProfile(unittest.TestCase):
             d = EndToEnd().write_step(t, 5, ["booked"] * 3)
             r = collect.build_row(d)
             self.assertEqual(r["cpu"]["engine-box"], {**r["cpu"]["media-engine"], "rss_mb": None})
+
+
+class DecideSourceAndPeak(unittest.TestCase):
+    def test_only_voice_error_and_unlabelled_turns_count_for_decide(self):
+        t = lambda src, ms: ({"source": src} if src else {}) | {"timing": {"speechEndToDecisionMs": ms}}
+        log = {"turns": [t("voice", 500), t("error", 700), t(None, 900), t("silence", 0), t("dtmf", 0), t("noInput", 0)]}
+        self.assertEqual(collect.call_log_stats([log])[2], [500.0, 700.0, 900.0])
+
+    def test_peak_concurrent_sweep(self):
+        logs = [{"startedAt": 0, "endedAt": 10}, {"startedAt": 5, "endedAt": 15}, {"startedAt": 10, "endedAt": 12},
+                {"startedAt": 20, "endedAt": 30}]
+        self.assertEqual(collect.peak_concurrent(logs), 2)       # end at 10 frees before the start at 10
+        self.assertEqual(collect.peak_concurrent([{"startedAt": 0, "endedAt": 5}, {"startedAt": 1}, {"startedAt": 9, "endedAt": 10}]), 2)
+        self.assertIsNone(collect.peak_concurrent([{}]))
+
+    def test_min_peak_calls_gate(self):
+        r = good_row()
+        self.assertEqual(collect.judge(r), (True, []))           # no meta key: unchanged
+        r.update(min_peak_calls=1900, peak_calls=1899)
+        ok, why = collect.judge(r)
+        self.assertFalse(ok)
+        self.assertEqual(len(why), 1)
+        self.assertIn("1899 < 1900", why[0])
+        r["peak_calls"] = 1900
+        self.assertTrue(collect.judge(r)[0])
+        r["peak_calls"] = None
+        self.assertFalse(collect.judge(r)[0])
 
 
 if __name__ == "__main__":
