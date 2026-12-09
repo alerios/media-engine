@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>An open-source SIP media server in Rust for voice-AI apps.</b><br>
-  It answers phone calls and streams the caller's audio, both ways, to your app over WebSockets.
+  It answers and places phone calls and streams their audio, both ways, to your app over WebSockets.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
   <a href="https://alerios.github.io/media-engine/demo/">Demo</a> ·
   <a href="#features">Features</a> ·
   <a href="#how-it-fits">How it fits</a> ·
-  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/quickstart.md">Quick start</a> ·
   <a href="#apis">APIs</a> ·
   <a href="#status">Status</a> ·
   <a href="https://github.com/alerios/voice-jev">voice-jev</a>
@@ -54,8 +54,8 @@ videos, stereo audio, decision probabilities, SIP ladders and timings. The page 
 
 | | |
 |---|---|
-| **Call apps** | Call-app protocol (jambonz-compatible): `answer`, `listen`, `hangup`, `pause`, `redirect`; number-to-app routing |
-| **Audio stream** | Two-way L16 at 16 kHz over WebSocket, barge-in with `killAudio`, DTMF events, 2 s playout buffer |
+| **Call apps** | Call-app protocol (jambonz-compatible) for inbound and outbound calls: verbs `listen`, `pause`, `hangup`, `answer`, the `redirect` command, number-to-app routing. Any language that speaks WebSocket: see the [examples](examples/) |
+| **Audio stream** | Two-way L16 over WebSocket at the rate the app picks (8 or 16 kHz typically), barge-in with `killAudio`, DTMF events, playout buffer of 2 s by default and up to 60 s |
 | **Engine VAD and paced playout (opt-in)** | Per `listen`: Silero VAD in the engine (speech events and one clip per utterance instead of a continuous stream) and whole-prompt playout with `mark` events; the app asks, the engine states what it offers |
 | **Telephony** | SIP over UDP and TCP, PCMU and PCMA, hold and resume, session timers, late offer, RFC 4733 DTMF |
 | **Media forks** | Anchored calls; read-only forks over SIP dial-in (signed short-lived tokens) or WebSocket; caller and handler as two streams or one mix |
@@ -78,49 +78,55 @@ flowchart LR
 
 ## Quick start
 
-Linux with Docker. Run a full call end to end: the engine, a small echo call app and a SIPp caller.
+Linux with Docker. Run the engine and an example app, then call it:
 
 ```bash
 git clone https://github.com/alerios/media-engine
 cd media-engine
-bash tests/e2e/echo_call.sh            # add E2E_SIP_PORT=15060 if UDP 5060 is taken
+cp .env.example .env                       # works as is on one machine
+docker compose -f deploy/compose/docker-compose.yml up --build -d media-engine
+cd examples/node-ivr && npm ci && node ivr.js   # a DTMF IVR; examples/python-listener records calls
 ```
 
-Run the engine against your own call app:
+Then dial `sip:1234@127.0.0.1` from a softphone or SIPp. **[docs/quickstart.md](docs/quickstart.md)** walks through
+it, explains the two WebSockets your app serves, and adds outbound calls, engine VAD and going to a real network.
+[docs/configuration.md](docs/configuration.md) lists every setting.
 
-```bash
-cp .env.example .env                   # set SIP_ADVERTISE_IP and APP_ROUTES
-docker compose -f deploy/compose/docker-compose.yml up --build media-engine
-```
+`bash tests/e2e/examples_call.sh` runs both examples end to end (inbound and outbound) with SIPp, as CI does.
+For an AI voice agent, run [voice-jev](https://github.com/alerios/voice-jev) next to it with
+`tests/e2e/run_voicejev_local.sh`.
 
-Upgrading from a checkout where the service was still called `call-engine`: its old compose container keeps running as an
-orphan on the host network and holds SIP 5060, the RTP ports and 9001, so `media-engine` cannot bind. Remove it once
-before pulling: `docker compose -f deploy/compose/docker-compose.yml down --remove-orphans` (with the old checkout, or with
-`--remove-orphans` from the new one; add `-p <project>` if you started it under another project name). Rename
-`CALL_ENGINE_HEALTH` to `MEDIA_ENGINE_HEALTH` in your `.env` (the old name still works, with a warning), and update log
-queries keyed on the `service` field (`call-engine` is now `media-engine`).
-
-`APP_ROUTES` maps the dialled number (or `*`) to your app's WebSocket URL. For an AI voice agent, run
-[voice-jev](https://github.com/alerios/voice-jev) next to it with `tests/e2e/run_voicejev_local.sh`.
-[AGENTS.md](AGENTS.md) has every setting, port and constraint.
+Upgrading from a checkout where the service was still called `call-engine`: run
+`docker compose -f deploy/compose/docker-compose.yml down --remove-orphans` once (the old container holds SIP 5060,
+the RTP ports and 9001), and rename `CALL_ENGINE_HEALTH` to `MEDIA_ENGINE_HEALTH` in your `.env`.
 
 ## APIs
 
 | Interface | Document |
 |---|---|
-| REST API for calls and media forks | [docs/api/openapi.json](docs/api/openapi.json), Swagger UI at `http://<host>:9001/docs` |
+| How a call runs, inbound and outbound: messages, verbs, errors, timeouts | [docs/api/call-flow.md](docs/api/call-flow.md) |
+| REST API: outbound calls, calls, hangup, media forks | [docs/api/openapi.json](docs/api/openapi.json), Swagger UI at `http://<host>:9001/docs` |
 | Call-app protocol (WebSocket) | [docs/api/call-app-protocol.asyncapi.yaml](docs/api/call-app-protocol.asyncapi.yaml) |
 | Media stream and WebSocket forks | [docs/api/media-stream.asyncapi.yaml](docs/api/media-stream.asyncapi.yaml) |
 | SIP headers for anchoring, forks and handovers | [docs/api/sip-headers.md](docs/api/sip-headers.md) |
 
 ## Status
 
-Working and tested: inbound calls to WebSocket call apps, two-way audio with barge-in and DTMF, anchoring, media forks,
-handover, outbound calls and the REST API. CI runs unit tests, an echo call, an outbound call and an anchoring-and-forks
-call end to end; fourteen SIPp scenarios cover hold, session timers, TCP, late offer and RTP timeouts.
+Working and tested: inbound and outbound calls to WebSocket call apps, two-way audio with barge-in and DTMF, engine
+VAD, anchoring, media forks, handover and the REST API. CI runs unit tests, an echo call, an outbound call, an
+anchoring-and-forks call and both example apps end to end; 27 SIPp scenarios cover hold, session timers, TCP, late
+offer, RTP timeouts, anchoring and forks. A cloud load test held 2,000 concurrent outbound calls on one 32-vCPU server
+([results](https://alerios.github.io/media-engine/demo/#scale)).
 
-Not yet: recording, the `play`/`say`, `gather` and `dial` verbs, the Twilio Media Streams format, TLS
-and SRTP. A laptop load test passed 25 concurrent calls; capacity on server hardware has not been measured.
+### Supported and not yet
+
+| Area | Supported | Not yet |
+|---|---|---|
+| Verbs | `listen`, `pause`, `hangup`, `answer`; the `redirect` command | `play`, `say`, `gather`, `dial`, `sip:refer`, `config`, transfer: the app sends its own audio and reads DTMF from the stream |
+| Audio to the app | L16 mono, any rate that is a multiple of 50 up to 96 kHz, 20 ms frames | Twilio Media Streams JSON, stereo to the call app |
+| SIP | UDP and TCP, PCMU and PCMA, RFC 4733 DTMF on payload type 101, hold, session timers, late offer | TLS, SRTP, other codecs, REGISTER or digest authentication to a carrier (put an SBC in front) |
+| App and API transport | `ws://` to call apps; REST with a bearer token | `wss://` to call apps (terminate TLS in a proxy), HTTP webhooks instead of WebSockets |
+| Other | media forks of anchored calls, outbound limits per instance | recording to storage, SIPREC, multi-tenant accounts |
 
 ## Repository layout
 
@@ -130,6 +136,8 @@ crates/engine-calls      call-app protocol client, routes, call actions
 crates/engine-stream     media stream client and playout buffer
 crates/engine-media      8 ⇄ 16 kHz resampler
 crates/engine-common     config, health, metrics, telemetry
+crates/engine-vad        Silero VAD in pure Rust, batched across calls
+examples/                example call apps: node-ivr (DTMF IVR), python-listener (recorder)
 tools/echo-app           tiny call app used by CI
 deploy/compose           Dockerfile and docker-compose.yml
 tests/                   SIPp scenarios, end-to-end scripts, load-test tooling

@@ -196,7 +196,15 @@ components:
       summary: App to engine. Reply to session:new (within APP_ACK_TIMEOUT_MS, default 4000 ms, max 4500 ms) or verb:hook (within 5 s), same msgid.
       description: |
         `data` is an array of verbs (a single verb object is also accepted). Verbs are written
-        either flat (`{"verb": "listen", "url": ...}`) or keyed (`{"listen": {...}}`).
+        either flat (`{"verb": "listen", "url": ...}`) or keyed (`{"listen": {...}}`). At most 64 are read.
+
+        Supported verbs and how they run (in order): `listen` opens the media stream and is the last
+        verb that runs (verbs after it are ignored); when the stream closes the engine sends `verb:hook`
+        with its `actionHook`, or hangs up when it has none. `pause` needs `length` in whole seconds
+        (without it the verb is unsupported). `hangup` ends the call. `answer` is accepted and does
+        nothing (the engine answers when the first verb accepts the call). When the list runs out, the
+        call ends. Any other verb (`say`, `play`, `gather`, `dial`, ...) is reported with `jambonz:error`
+        and skipped. Inbound and outbound calls run verbs the same way; see `call-flow.md`.
         `listen` needs `url` (`ws://`; `wss://` is not supported yet) and a non-zero `sampleRate`
         (default 8000; a multiple of 50 up to 96000 so a frame is 20 ms; 16000 for most speech
         pipelines). Other `listen` fields: `bidirectionalAudio`

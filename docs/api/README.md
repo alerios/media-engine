@@ -1,6 +1,8 @@
 # API documentation
 
 The engine has three kinds of interface. Each has a machine-readable description in this folder.
+Start with **[call-flow.md](call-flow.md)**: how a call runs for inbound and outbound calls, the verbs, how a call
+ends, errors and timeouts. New to the engine? [../quickstart.md](../quickstart.md) runs an example app in minutes.
 
 | Interface | Document | Format |
 |---|---|---|
@@ -8,6 +10,7 @@ The engine has three kinds of interface. Each has a machine-readable description
 | Call-app protocol (WebSocket to your call app) | [call-app-protocol.asyncapi.yaml](call-app-protocol.asyncapi.yaml) | AsyncAPI 3.0 |
 | Media stream (the `listen` socket and WebSocket media forks) | [media-stream.asyncapi.yaml](media-stream.asyncapi.yaml) | AsyncAPI 3.0 |
 | SIP headers for anchoring, forks and handovers | [sip-headers.md](sip-headers.md) | Markdown |
+| Call flow and verbs, inbound and outbound (narrative) | [call-flow.md](call-flow.md) | Markdown |
 
 ## REST API (Swagger UI)
 
