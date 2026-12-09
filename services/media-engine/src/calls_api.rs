@@ -251,7 +251,7 @@ impl utoipa::Modify for Bearer {
     info(
         title = "Calls API",
         version = "1",
-        description = "Active calls, hangup and media forks. Every `/v1` route needs `Authorization: Bearer <CALLS_API_TOKEN>`; the API is on only when `CALLS_API_TOKEN` is set (default bind 127.0.0.1:9080). `/healthz` and `/metrics` are on the health port (default 9001); this document and its UI are served there too, unauthenticated. Any route answers 405 `method_not_allowed` for a method it does not support, and 404 `not_found` for an unknown path, after the token check."
+        description = "Outbound calls, active calls, hangup and media forks. Every `/v1` route needs `Authorization: Bearer <CALLS_API_TOKEN>`; the API is on only when `CALLS_API_TOKEN` is set (default bind 127.0.0.1:9080). `/healthz` and `/metrics` are on the health port (default 9001); this document and its UI are served there too, unauthenticated. Any route answers 405 `method_not_allowed` for a method it does not support, and 404 `not_found` for an unknown path, after the token check."
     ),
     paths(list_calls, create_call, get_call, delete_call, list_forks, start_fork, delete_fork, healthz_doc, metrics_doc),
     components(schemas(Call, Leg, Fork, Error, WsForkRequest, CreateCall, CreatedCall)),
