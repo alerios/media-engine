@@ -1,0 +1,11 @@
+{
+  "name": "media-engine-node-ivr",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal IVR call app for media-engine: prompt, DTMF, hangup",
+  "main": "ivr.js",
+  "license": "Apache-2.0",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node ivr.js" },
+  "dependencies": { "ws": "8.18.0" }
+}
