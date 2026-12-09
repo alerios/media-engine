@@ -18,7 +18,9 @@ Your app is a WebSocket **server**. The engine is the client and opens two conne
 
 Every app-socket message is `{type, msgid, call_sid, hook?, data}`. The wire format is the jambonz
 application WebSocket protocol, so apps written for jambonz work unchanged for the verbs listed below.
-Only `ws://` URLs are supported (put TLS in a proxy in front of your app if you need it).
+Only `ws://` URLs are supported (put TLS in a proxy in front of your app if you need it). The engine offers
+the `ws.jambonz.org` subprotocol on the app socket; if your server does not accept it, the handshake fails and the
+engine reconnects without it, so accept it (both examples do) to avoid a throwaway first connection per call.
 
 ## Inbound calls
 
@@ -53,15 +55,21 @@ sequenceDiagram
    `ack` carrying the same `msgid` and your verb list within `APP_ACK_TIMEOUT_MS` (default 4000 ms,
    at most 4500 ms).
 3. **Accept or decline.** A first verb of `listen`, `pause` or `answer` accepts: the engine answers
-   200 OK and runs the verbs. A first verb of `hangup`, an empty list, an unsupported verb, an
-   invalid `listen`, no ack in time or an app error reject the call with **480**; an app that cannot
-   be reached gets **503**, so an SBC can fail the call over to another engine. A silent app never
-   holds a caller for longer than the ack timeout. After the call is accepted, the app gets
-   `call:status` `in-progress`.
+   200 OK and runs the verbs. A first verb of `hangup`, an empty list, an unsupported verb, a first
+   `listen` that fails the checks made before answering (`url` not `ws://`, `sampleRate` 0, a bad
+   `vad` or `maxBufferMs` field), no ack in time (including an app whose connect hangs) or an app error
+   reject the call with **480**; an app that refuses the connection gets **503**, so an SBC can fail
+   the call over to another engine. A `sampleRate` that is not a multiple of 50 up to 96000, or a
+   media URL the engine cannot connect to, is only found when the stream starts: the call is answered,
+   then hung up with a `jambonz:error`. After the call is accepted, the app gets `call:status`
+   `in-progress`.
+   `data.from` and `data.to` are the raw SIP header values (display name, URI and tag).
 4. **The call ends** when the caller hangs up, when your verbs run out, when you answer a `verb:hook`
    with `hangup` (or an empty list), when you `DELETE /v1/calls/{callId}`, or on the RTP timeout
-   (`RTP_TIMEOUT_SECS`, default 30 s without media while not on hold). The app always gets exactly
-   one `call:status` `completed`, then the engine closes the socket.
+   (`RTP_TIMEOUT_SECS`, default 30 s without media while not on hold). The engine also hangs up when
+   your app closes or drops the **app** socket, when a `verb:hook` is not acked within 5 s, and when a
+   later `listen` is invalid or its stream cannot start (with a `jambonz:error`). The app always gets
+   exactly one `call:status` `completed` (if it is still connected), then the engine closes the socket.
 
 ## Outbound calls
 
@@ -96,8 +104,12 @@ sequenceDiagram
 3. **Your app sees nothing until the callee answers.** Then `session:new` arrives with
    `direction: outbound` and `call_id` equal to the `callId` from the 201. Busy, no answer, rejected
    or timed-out calls never reach the app: watch them with `GET /v1/calls/{callId}` (`state`
-   `dialing`, `answered`, `completed` or `failed`; a finished call stays readable for 60 s) or the
-   `outbound_calls_total{outcome}` metric.
+   `dialing`, `answered` once your app accepted the call, `completed` after it, or `failed`: busy, no
+   answer, rejected, or declined by your app; the state gives no SIP cause). A finished call stays
+   readable for 60 s, then `GET` returns 404. The `outbound_calls_total{outcome}` metric counts
+   `answered`, `failed`, `timeout`, `app_declined` and `cancelled`.
+   **Caller ID:** the INVITE's From is the engine's own (`sip:engine@<SIP_ADVERTISE_IP>`). To present a
+   number to the network, pass it in an `X-` header and have your SBC set From or P-Asserted-Identity from it.
 4. **After answer it is the same protocol as inbound.** Because the callee already answered, a
    declined `session:new` (first verb `hangup`, no ack, an app error) becomes a **BYE** to the callee
    instead of a 480. Answering-machine detection, for example, is a `listen` with engine VAD
@@ -135,7 +147,18 @@ no text-to-speech or file playback in the engine: send your own audio on the med
   continuous audio, the app gets `{"event":"vad", ...}` events and one binary clip per utterance.
   The first media frame says `capabilities.vad: false` when the engine has no model; the stream is
   then the plain continuous one.
-* `metadata`: your fields, echoed in the first media frame.
+* `metadata`: your fields, merged into the top level of the first media frame (next to `callSid`,
+  `callId`, `from`, `to`, `sampleRate`).
+
+What the media socket carries, and what it does not:
+
+* **The caller's audio only**, as it arrives: no silence is inserted when the caller sends no RTP, so
+  a recording can be shorter than the call. To record both sides, anchor the call and use a media
+  fork (`dual` gives caller and handler as two streams).
+* **DTMF** as RFC 4733 events only (payload type 101); SIP INFO and in-band tones are not detected.
+  Digits pressed before the media socket is connected are not delivered.
+* `bidirectionalAudio.sampleRate` is used only when `sampleRate` is absent; audio both ways uses one rate.
+* `mark` is ignored unless `bidirectionalAudio.enabled` is true.
 
 On the media socket the app can also send `{"type":"killAudio"}` (flush the playout buffer, for
 barge-in) and `{"type":"mark","name":"p1"}` (reported back as `{"event":"mark","name":"p1","state":"played"}`

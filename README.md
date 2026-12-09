@@ -33,7 +33,7 @@
 
 media-engine sits between the telephone network and your software. Calls arrive over SIP from your SBC or SIP
 router; the engine answers them, handles RTP, codecs and resampling, and connects each call to a call app over
-WebSockets using the jambonz call-app protocol. Your app hears the caller as 16 kHz audio, speaks back, and decides what
+WebSockets using the jambonz call-app protocol. Your app hears the caller as 16-bit audio at the rate it asks for (8 or 16 kHz typically), speaks back, and decides what
 happens next.
 
 It can also anchor a call, staying in its media path, so recorders and real-time analytics receive a read-only copy of
@@ -69,9 +69,9 @@ videos, stereo audio, decision probabilities, SIP ladders and timings. The page 
 ```mermaid
 flowchart LR
   caller(("Caller")) -->|PSTN / SIP trunk| sbc["SBC or SIP router<br/>OpenSIPS · Kamailio"]
-  sbc <-->|"SIP · RTP 8 kHz"| eng["media-engine<br/>rvoip SIP + RTP<br/>8 ⇄ 16 kHz bridge"]
+  sbc <-->|"SIP · RTP 8 kHz"| eng["media-engine<br/>rvoip SIP + RTP<br/>resampling bridge"]
   eng <-->|"call-app protocol<br/>WebSocket"| app["Your call app<br/>(for example voice-jev)"]
-  eng <-->|"media stream<br/>L16 16 kHz"| app
+  eng <-->|"media stream<br/>L16 8 or 16 kHz"| app
   eng -.->|"read-only fork"| fork["Recorder or analytics"]
   ops["Operator"] -->|"REST /v1/calls"| eng
 ```

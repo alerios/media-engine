@@ -1,4 +1,4 @@
-// Minimal IVR for media-engine: plays a prompt, collects DTMF digits until '#', beeps once per digit, hangs up.
+// Minimal IVR for media-engine: plays a prompt, collects DTMF digits until '#', then plays one beep per digit and hangs up.
 // Works for inbound calls (a caller dials the engine) and outbound calls (placed with POST /v1/calls).
 //
 //   npm install && node ivr.js            # listens on :8080; set APP_ROUTES='{"*":"ws://127.0.0.1:8080/app"}'
@@ -19,6 +19,7 @@ const MAX_DIGITS = 8;
 const server = http.createServer((req, res) => {
   res.writeHead(req.url === "/healthz" ? 200 : 404).end();
 });
+// The engine offers the "ws.jambonz.org" subprotocol on the app socket; ws accepts the first offered one.
 const appWss = new WebSocketServer({ noServer: true });
 const mediaWss = new WebSocketServer({ noServer: true });
 server.on("upgrade", (req, sock, head) => {

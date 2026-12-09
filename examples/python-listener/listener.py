@@ -119,8 +119,14 @@ async def router(ws):
         await ws.close(1008, "unknown path")
 
 
+def accept_jambonz(connection, offered):
+    return "ws.jambonz.org" if "ws.jambonz.org" in offered else None
+
+
 async def main():
-    async with serve(router, "0.0.0.0", PORT, max_size=2**20):
+    # The engine offers the ws.jambonz.org subprotocol on the app socket (accept it, or it reconnects without);
+    # the media socket offers none.
+    async with serve(router, "0.0.0.0", PORT, max_size=2**20, select_subprotocol=accept_jambonz):
         print(f"python-listener on :{PORT} (engine reaches it at ws://{PUBLIC_HOST}:{PORT}/app)", flush=True)
         await asyncio.Future()
 

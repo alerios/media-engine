@@ -2,8 +2,8 @@
 
 media-engine is configured only through environment variables. With Docker Compose they come from `.env` next to
 the repository root (copy [`.env.example`](../.env.example); `.env` is gitignored) or from your shell. An invalid
-`APP_ROUTES`, outbound setting or `VAD_THREADS`, or a `FORK_TOKEN_KEY` shorter than 32 bytes, stops the engine at
-startup with a message rather than failing calls later.
+`APP_ROUTES`, outbound setting or `VAD_THREADS` stops the engine at startup with a message rather than failing calls
+later, and so does a `FORK_TOKEN_KEY` shorter than 32 bytes when anchoring is on.
 
 Never commit secrets (`CALLS_API_TOKEN`, `FORK_TOKEN_KEY`): keep them in `.env` or your secret store.
 
@@ -60,7 +60,7 @@ audio to recorders or analytics. The SIP headers and token rules are in [api/sip
 | `ANCHOR_NEXT_HOP_URI` | unset (anchoring off) | Where the engine sends the onward leg of an anchored call (your SIP router). |
 | `ANCHOR_TRUSTED_SOURCES` | none | Required with anchoring: IPs or CIDRs that may open an anchored call and whose anchoring headers reach apps. |
 | `UNTRUSTED_STRIP_PREFIXES` | `X-Anchor-,X-Fork-,X-Handover-` | Header prefixes removed from INVITEs from other sources. |
-| `FORK_TOKEN_KEY` | unset (SIP fork dial-ins refused) | HS256 key for fork tokens, at least 32 bytes. **Secret.** |
+| `FORK_TOKEN_KEY` | unset (SIP fork dial-ins refused) | HS256 key for fork tokens, at least 32 bytes (checked only when `ANCHOR_NEXT_HOP_URI` is set). **Secret.** |
 | `FORK_TOKEN_CLAIM_ANCHOR`, `FORK_TOKEN_CLAIM_FORK` | `anchor_id`, `fork_id` | Token claim names. |
 | `FORK_URL_ALLOWLIST` | empty (REST forks refused) | Hosts, IPs or CIDRs that `POST /v1/calls/{callId}/forks` may stream to. |
 | `SIP_HDR_*` | the `X-Anchor-*`, `X-Fork-*`, `X-Handover-*` names | Rename the anchoring and fork headers. |

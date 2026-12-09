@@ -19,7 +19,7 @@ Linux with Docker.
 ```bash
 git clone https://github.com/alerios/media-engine
 cd media-engine
-cp .env.example .env                 # works as is on one machine: SIP on 127.0.0.1:5060, app on :8080
+cp .env.example .env                 # works as is on one machine: SIP on port 5060, advertised as 127.0.0.1, app on :8080
 docker compose -f deploy/compose/docker-compose.yml up --build -d media-engine
 curl -s localhost:9001/healthz       # 200 when it is up; API docs at http://localhost:9001/docs
 ```
@@ -78,7 +78,7 @@ A softphone on another machine needs the engine to advertise a reachable address
 
 ## 4. How the app works
 
-Your server takes two WebSocket connections per call:
+Your server takes two WebSocket connections per call (accept the `ws.jambonz.org` subprotocol on the app socket, as the examples do):
 
 1. **The app socket** (`/app`, the URL in `APP_ROUTES`). The engine sends `session:new`. You reply
    `{"type":"ack","msgid":<same>,"data":[ ...verbs... ]}`, usually one `listen` verb that points at your
@@ -118,7 +118,7 @@ Restart the engine, then place a call. `app` is an `APP_ROUTES` key:
 ```bash
 curl -s -X POST http://127.0.0.1:9080/v1/calls \
   -H "Authorization: Bearer $CALLS_API_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"to": "sip:alice@127.0.0.1:5070", "app": "ivr", "timeoutSecs": 30}'
+  -d '{"to": "sip:alice@127.0.0.1:5070", "app": "ivr", "timeoutSecs": 30}'   # a softphone listening on 5070
 # -> {"callId":"7eb1...","state":"dialing"}
 curl -s -H "Authorization: Bearer $CALLS_API_TOKEN" http://127.0.0.1:9080/v1/calls/<callId>
 ```
@@ -126,7 +126,10 @@ curl -s -H "Authorization: Bearer $CALLS_API_TOKEN" http://127.0.0.1:9080/v1/cal
 When the callee answers, your app gets `session:new` with `"direction":"outbound"` and `call_id`
 equal to the `callId`. From there it is the same protocol as an inbound call. Calls that are busy or not
 answered never reach the app; their `state` becomes `failed`. The Calls API listens on
-`127.0.0.1:9080` by default (`CALLS_API_BIND`); keep it private.
+`127.0.0.1:9080` by default (`CALLS_API_BIND`); keep it private. Without `CALLS_API_TOKEN` it is off.
+`tests/e2e/examples_call.sh` shows a complete outbound run with a SIPp callee
+(`tests/sipp/uas_play.xml`). The engine's INVITE carries its own From (`sip:engine@<SIP_ADVERTISE_IP>`): to show
+a caller ID on a real network, have your SBC set it, for example from an `X-` header you pass in `headers`.
 
 ## Recipes
 
