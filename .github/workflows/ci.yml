@@ -47,3 +47,7 @@ jobs:
         run: bash tests/e2e/outbound_call.sh
       - name: Anchoring and forks end to end
         run: bash tests/e2e/anchor_fork_e2e.sh
+      # The example call apps from docs/quickstart.md (Node IVR, Python listener), inbound and outbound.
+      # The images were built by the steps above.
+      - name: Example call apps end to end
+        run: NO_BUILD=1 bash tests/e2e/examples_call.sh

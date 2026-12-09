@@ -35,6 +35,9 @@ services:
       - MEDIA_ENGINE_HEALTH
       - CALL_ENGINE_HEALTH      # deprecated pre-rename name, read only when MEDIA_ENGINE_HEALTH is unset
       - APP_ROUTES
+      - APP_ACK_TIMEOUT_MS
+      - ANSWERING_TIMEOUT_SECS
+      - SIP_MAX_CONCURRENT_SETUPS
       - SESSION_EXPIRES
       - MIN_SE
       # Media anchoring / forks / Calls API (all optional; secrets come from the shell, never from this file)
