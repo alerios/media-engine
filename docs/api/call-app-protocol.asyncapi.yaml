@@ -6,8 +6,9 @@ info:
     The WebSocket the engine opens to a call app for every hosted call (the call-app protocol). The engine is the WebSocket client; the app is the server. Only `ws://`
     URLs are supported.
 
-    Compatibility note: the wire is the jambonz application WebSocket protocol, so existing
-    apps written for it work unchanged. The engine offers the `ws.jambonz.org` subprotocol but does
+    Compatibility note: the message model is the same as in other industry and open-source
+    call-control APIs, such as jambonz's application WebSocket API, so apps written for those need
+    little or no change. The engine offers the `ws.jambonz.org` subprotocol but does
     not require the server to echo it (if the handshake fails with it, the engine retries without).
     The error message type is therefore also named `jambonz:error`.
 

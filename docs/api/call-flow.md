@@ -16,8 +16,7 @@ Your app is a WebSocket **server**. The engine is the client and opens two conne
 | App socket, the URL in `APP_ROUTES` | a call arrives, or an outbound call is answered | JSON messages: `session:new`, `ack`, `verb:hook`, `call:status`, `command`, `jambonz:error` |
 | Media socket, the `url` of your `listen` verb | the `listen` verb runs | a JSON metadata frame, then 16-bit PCM both ways, plus DTMF, marks and VAD events as JSON text |
 
-Every app-socket message is `{type, msgid, call_sid, hook?, data}`. The wire format is the jambonz
-application WebSocket protocol, so apps written for jambonz work unchanged for the verbs listed below.
+Every app-socket message is `{type, msgid, call_sid, hook?, data}`<sup>1</sup>.
 Only `ws://` URLs are supported (put TLS in a proxy in front of your app if you need it). The engine offers
 the `ws.jambonz.org` subprotocol on the app socket; if your server does not accept it, the handshake fails and the
 engine reconnects without it, so accept it (both examples do) to avoid a throwaway first connection per call.
@@ -126,9 +125,9 @@ per message are read.
 | `listen` | `url` (required, `ws://`), `sampleRate` (default 8000; a multiple of 50 up to 96000), `bidirectionalAudio` `{enabled, streaming, sampleRate, maxBufferMs}`, `passDtmf` (default false), `actionHook`, `metadata`, `vad` | Opens the media socket and streams the call. **`listen` is the last verb that runs**: verbs after it are ignored. When the media socket closes, the engine sends `verb:hook` with the `actionHook` name and runs the verbs in your ack; **with no `actionHook` the call is hung up** when the stream closes. |
 | `pause` | `length` (whole seconds, required) | Waits, the call stays up (silence to the caller). A `pause` without `length` is an unsupported verb. |
 | `hangup` | none | Ends the call: BYE once answered, 480 if it is the first verb of an inbound `session:new`. |
-| `answer` | none | Accepted for jambonz compatibility and does nothing: the engine answers the call itself when your first verb accepts it. |
+| `answer` | none | Accepted for compatibility<sup>1</sup> and does nothing: the engine answers the call itself when your first verb accepts it. |
 
-**When the list runs out, the call ends** (the engine hangs up), as in jambonz. A list that should keep
+**When the list runs out, the call ends** (the engine hangs up). A list that should keep
 the call up must end with `listen`.
 
 An unsupported verb (`say`, `play`, `gather`, `dial`, `sip:refer`, `config`, ...) is reported with a
@@ -188,3 +187,7 @@ VAD tuning fields are in [media-stream.asyncapi.yaml](media-stream.asyncapi.yaml
 | App stops reading the media socket | 5 s, then the stream is closed | fixed |
 | App-socket or media message size | 1 MiB | fixed |
 | Codecs on the SIP leg | PCMU (0), PCMA (8), telephone-event 101, 20 ms | fixed |
+
+---
+
+<sup>1</sup> The call-app API uses the same message model as other industry and open-source call-control APIs, such as [jambonz](https://www.jambonz.org/)'s application WebSocket API, so apps written for those need little or no change. Two wire names come from there and must be matched exactly: the `ws.jambonz.org` WebSocket subprotocol and the `jambonz:error` message type.

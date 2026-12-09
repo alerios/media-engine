@@ -218,7 +218,7 @@ audio{width:100%;margin:6px 0 10px}
 <section class="slide" id="cover">
   <div class="sh"><span class="sn">01</span><span class="eyebrow">media-engine · open source · Apache-2.0</span></div>
   <h1>media-engine: an open-source SIP media server for voice-AI apps</h1>
-  <p class="lede2">media-engine is an open-source media server written in Rust. It answers SIP calls and streams each caller's audio, both ways, to your voice-AI app over WebSockets, using the jambonz call-app protocol. Your app decides what happens next; the engine handles SIP, RTP, codecs and resampling. It can also sit in the media path of a call and send a read-only copy of the audio to recorders and real-time analytics.</p>
+  <p class="lede2">media-engine is an open-source media server written in Rust. It answers SIP calls and streams each caller's audio, both ways, to your voice-AI app over WebSockets, through a simple call-control API. Your app decides what happens next; the engine handles SIP, RTP, codecs and resampling. It can also sit in the media path of a call and send a read-only copy of the audio to recorders and real-time analytics.</p>
   <ul class="cv-pts">
     <li><b>SIP in, WebSocket out</b>Calls arrive from your SBC or SIP router; your app gets 16 kHz audio and call events</li>
     <li><b>Media forks</b>Stream a live call's audio to a recorder or analytics, by SIP or WebSocket, started by REST</li>
@@ -242,7 +242,7 @@ audio{width:100%;margin:6px 0 10px}
   </div>
   <h3 style="margin-top:26px">Features</h3>
   <ul class="feat">
-    <li>Call-app protocol (jambonz-compatible): answer, listen, hangup, pause, redirect</li>
+    <li>Call-app API over WebSocket: answer, listen, hangup, pause, redirect</li>
     <li>Two-way audio stream: L16 16 kHz, barge-in with <code>killAudio</code>, DTMF events</li>
     <li>PCMU and PCMA, 8 kHz ⇄ 16 kHz resampling, playout buffer (2 s by default, up to 60 s)</li>
     <li>Engine VAD (Silero v5): one clip per utterance, paced playout with marks</li>
@@ -1735,7 +1735,7 @@ sequenceDiagram
     <tr><td>Outbound calls, placed by REST</td><td><span class="pill p-green">built</span></td><td>REST API, call-app protocol</td></tr>
     <tr><td>Engine VAD, one clip per utterance, marks, long playout buffer</td><td><span class="pill p-green">built</span></td><td>Media stream</td></tr>
   </table></div>
-  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. Paths are relative to the root of <a href="https://github.com/alerios/media-engine">github.com/alerios/media-engine</a>.</p>
+  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. The call-app API uses the same message model as other industry and open-source call-control APIs, such as jambonz's, so apps written for those need little or no change. Paths are relative to the root of <a href="https://github.com/alerios/media-engine">github.com/alerios/media-engine</a>.</p>
 </section>
 
 <section class="slide" id="proves">
@@ -1743,7 +1743,7 @@ sequenceDiagram
   <h2>What is ready today, and what comes next</h2>
   <div class="grid2">
     <div class="card ok"><h4>Ready and tested</h4><ul>
-      <li>SIP and RTP both ways through media-engine on rvoip, with the real call-app protocol (jambonz-compatible) to the real voice-app.</li>
+      <li>SIP and RTP both ways through media-engine on rvoip, with the real call-app API to the real voice-app.</li>
       <li>A real Gemini decision in about 0.9–1.2 s, and vendor TTS audio reaching the caller as RTP (<code>bot.wav</code> is decoded from the capture).</li>
       <li>Barge-in: <code>killAudio</code> cut the bot's prompt when the caller spoke over it (call 1).</li>
       <li>Engine VAD with one clip per utterance, paced playout and marks.</li>
@@ -1765,9 +1765,9 @@ sequenceDiagram
   <details class="more"><summary>The Calls API: target vs this build <small>design reference</small></summary><div class="in">
     <div class="tbl"><table>
       <tr><th>Target item</th><th>This build</th></tr>
-      <tr><td>Call-app protocol (WebSocket, jambonz-compatible): <code>session:new</code>, <code>verb:hook</code>, <code>call:status</code>, ack within 5 s</td><td><span class="pill p-green">built</span> jambonz-exact on the wire</td></tr>
+      <tr><td>Call-app API (WebSocket): <code>session:new</code>, <code>verb:hook</code>, <code>call:status</code>, ack within 5 s</td><td><span class="pill p-green">built</span> same message model as similar open-source APIs</td></tr>
       <tr><td>Verbs</td><td><span class="pill p-green">answer · listen · hangup · pause · redirect</span> <span class="pill p-amber">play/say · gather · dial · sip:refer · config not yet</span></td></tr>
-      <tr><td>Media stream, jambonz-compatible format (binary L16, killAudio, DTMF)</td><td><span class="pill p-green">built</span></td></tr>
+      <tr><td>Media stream (binary L16, killAudio, DTMF)</td><td><span class="pill p-green">built</span></td></tr>
       <tr><td>Media stream, Twilio Media Streams JSON format</td><td><span class="pill p-amber">not yet</span></td></tr>
       <tr><td>App actions over HMAC-signed HTTP webhooks</td><td><span class="pill p-amber">not yet</span> (WebSocket mode only)</td></tr>
       <tr><td>REST: list and get calls, hang up (<code>DELETE /v1/calls/{callId}</code>), list, start and stop media forks</td><td><span class="pill p-green">built</span> bearer token, OpenAPI 3.1, Swagger UI</td></tr>
@@ -1781,7 +1781,7 @@ sequenceDiagram
 <section class="slide" id="code">
   <div class="sh"><span class="sn">14</span><span class="eyebrow">Code structure</span></div>
   <h2>One service, five small crates, about 12,900 lines of our own Rust, tests included</h2>
-  <p class="lede2">media-engine wires rvoip to the call-app protocol (jambonz-compatible). The call control sits behind an in-process <code>CallControl</code> trait, so it can be split into its own service later if the Calls REST API needs that. The service also holds anchoring, forks, the Calls API, outbound dialing and the VAD hookup. There is no gRPC and no protobuf any more.</p>
+  <p class="lede2">media-engine wires rvoip to the call-app API. The call control sits behind an in-process <code>CallControl</code> trait, so it can be split into its own service later if the Calls REST API needs that. The service also holds anchoring, forks, the Calls API, outbound dialing and the VAD hookup. There is no gRPC and no protobuf any more.</p>
   <div class="plate"><pre class="mermaid">
 flowchart TB
   subgraph SVC["services/"]
