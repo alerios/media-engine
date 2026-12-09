@@ -1611,14 +1611,14 @@ sequenceDiagram
   <div class="sh"><span class="sn">11</span><span class="eyebrow">Performance · cloud test rig · 2026-12-09</span></div>
   <h2>2,000 calls at once on one 32-vCPU server: 100% ended as expected</h2>
   <p class="lede2">The engine ran on one c7i.8xlarge (32 vCPU) with engine VAD on. The decision model was Clef-omni, self-hosted on one g7e.4xlarge GPU. TTS was a real cloud TTS service, and the callers and called parties were SIPp. Every step placed outbound calls through <code>POST /v1/calls</code> and checked each call's outcome against what its clip should produce.</p>
-  <div class="statusbar"><span class="pill p-green">2,000 calls · PASS</span><span class="pill p-green">500 mixed · PASS</span><span class="pill p-green">sanity 10 + 10 · PASS</span></div>
+  <div class="statusbar"><span class="pill p-green">2,000 calls · PASS</span><span class="pill p-green">500 mixed · PASS</span><span class="pill p-green">sanity · PASS</span></div>
   <div class="tbl"><table>
     <tr><th>Step</th><th>Calls placed</th><th>Peak concurrent</th><th>Expected outcome</th><th>SIP rejects</th><th>Playout drops</th><th>VAD chunks skipped</th><th>Speech end to decision p50 / p95</th><th>media-engine CPU p95 / RSS</th></tr>
-    <tr><td>2,000-call: answering-machine detection, one decision per call, then the person is held</td><td class="num">2,000</td><td class="num">2,000</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">196 / 201 ms</td><td class="num">1,347% (13.5 of 32 cores) / 1.7 GB</td></tr>
+    <tr><td>2,000-call: every callee a live person; answering-machine detection makes one decision per call, then the person is held</td><td class="num">2,000</td><td class="num">2,000</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">196 / 201 ms</td><td class="num">1,347% (13.5 of 32 cores) / 1.7 GB</td></tr>
     <tr><td>500-call mixed: person, voicemail, call screener</td><td class="num">2,764</td><td class="num">499</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">312 / 437 ms</td><td class="num">337% (3.4 cores) / 779 MB</td></tr>
     <tr><td>Sanity: inbound and outbound calls across all four answer clips</td><td class="num">18</td><td class="num">14</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">p95 332 ms</td><td class="num">7% / 240 MB</td></tr>
   </table></div>
-  <p class="small">n/a: not part of the numbers recorded for that step. In the 2,000-call step the held person gets no further decisions, so the decision times above are the one decision each call made.</p>
+  <p class="small">n/a: not part of the numbers recorded for that step. In the 2,000-call step every callee was a live person (4 calls/s, 900 s hold, one decision GPU); the mixed person/voicemail/screener load ran at 500. The held person gets no further decisions, so the decision times above are the one decision each call made.</p>
   <h3>media-engine CPU, in cores of 32</h3>
   <div class="plate">
     <div class="bars" id="cores">
@@ -1689,7 +1689,7 @@ sequenceDiagram
       <li>Barge-in: <code>killAudio</code> cut the bot's prompt when the caller spoke over it (call 1).</li>
       <li>Engine VAD with one clip per utterance, paced playout and marks.</li>
       <li>Outbound calls through <code>POST /v1/calls</code>, with who-answered detection (person, voicemail, call screener) in voice-app.</li>
-      <li>2,000 concurrent outbound calls on one c7i.8xlarge, 100% ended as expected, 0 SIP rejects, 0 playout drops, 0 VAD chunks skipped, CPU p95 13.5 of 32 cores.</li>
+      <li>2,000 concurrent outbound calls (all answered by a person) on one c7i.8xlarge, 100% ended as expected, 0 SIP rejects, 0 playout drops, 0 VAD chunks skipped, CPU p95 13.5 of 32 cores.</li>
       <li>SIPp suites: hold and resume keep the call's real RTP port, session timers and UPDATE refresh, 422 Min-SE, late offer, SIP over TCP, and a BYE when RTP stops, also after a session refresh, while a call the peer holds for longer than the timeout survives (engine watchdog).</li>
       <li>Overload and failure paths: 503 when draining or at the setup cap, 480 when the app is down or silent, exactly one <code>call:status completed</code> per call.</li>
     </ul></div>
