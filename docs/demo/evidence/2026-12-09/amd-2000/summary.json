@@ -1,0 +1,43 @@
+{
+ "step": "2,000 held person calls",
+ "mode": "amd",
+ "target_concurrent": 2000,
+ "rate_cps": 4,
+ "engine_vcpus": 32,
+ "dialogue": "outbound_amd_hold_long",
+ "calls_placed": 2000,
+ "calls_ok": 2000,
+ "peak_calls_up": 2000,
+ "duration_s": 1406,
+ "engine_cores_p95": 13.47,
+ "engine_cores_max": 13.78,
+ "engine_rss_mb_max": 1743.6,
+ "engine_box_cpu_pct_p95": 56.44,
+ "by_scenario": {
+  "person": {
+   "placed": 2000,
+   "expected_outcome": "agent_hold",
+   "ok": 2000,
+   "reasons": {
+    "agent_hold": 2000
+   },
+   "ok_pct": 100.0,
+   "decision_ms_p50_p95_max": [
+    196,
+    201,
+    250
+   ]
+  }
+ },
+ "engine_counter_deltas": {
+  "callapi_calls_total": 2000.0,
+  "outbound_calls_total{outcome=\"answered\"}": 2000.0,
+  "vad_batches_total": 696363.0,
+  "vad_chunks_total": 56487026.0,
+  "vad_utterances_total": 4000.0
+ },
+ "files": {
+  "calls.csv": "one row per placed call",
+  "timeseries.csv": "1 s samples"
+ }
+}

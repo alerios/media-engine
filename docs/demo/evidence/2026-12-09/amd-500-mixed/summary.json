@@ -1,0 +1,73 @@
+{
+ "step": "500 mixed",
+ "mode": "amd",
+ "target_concurrent": 500,
+ "rate_cps": 4,
+ "engine_vcpus": 32,
+ "dialogue": "outbound_amd_hold",
+ "calls_placed": 2764,
+ "calls_ok": 2764,
+ "peak_calls_up": 500,
+ "duration_s": 973,
+ "engine_cores_p95": 3.37,
+ "engine_cores_max": 3.49,
+ "engine_rss_mb_max": 779.0,
+ "engine_box_cpu_pct_p95": 21.69,
+ "by_scenario": {
+  "person": {
+   "placed": 1382,
+   "expected_outcome": "agent_hold",
+   "ok": 1382,
+   "reasons": {
+    "agent_hold": 1382
+   },
+   "ok_pct": 100.0,
+   "decision_ms_p50_p95_max": [
+    336,
+    459,
+    635
+   ]
+  },
+  "screener": {
+   "placed": 691,
+   "expected_outcome": "screened",
+   "ok": 691,
+   "reasons": {
+    "screened": 691
+   },
+   "ok_pct": 100.0,
+   "decision_ms_p50_p95_max": [
+    201,
+    358,
+    568
+   ]
+  },
+  "voicemail": {
+   "placed": 691,
+   "expected_outcome": "voicemail_left",
+   "ok": 691,
+   "reasons": {
+    "voicemail_left": 691
+   },
+   "ok_pct": 100.0,
+   "decision_ms_p50_p95_max": [
+    343,
+    385,
+    523
+   ]
+  }
+ },
+ "engine_counter_deltas": {
+  "callapi_calls_total": 2764.0,
+  "outbound_calls_total{outcome=\"answered\"}": 2764.0,
+  "stream_frames_in_total": 516177.0,
+  "stream_marks_total": 4837.0,
+  "vad_batches_total": 377039.0,
+  "vad_chunks_total": 10991619.0,
+  "vad_utterances_total": 4837.0
+ },
+ "files": {
+  "calls.csv": "one row per placed call",
+  "timeseries.csv": "1 s samples"
+ }
+}
