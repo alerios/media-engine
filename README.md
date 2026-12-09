@@ -33,7 +33,7 @@
 
 media-engine sits between the telephone network and your software. Calls arrive over SIP from your SBC or SIP
 router; the engine answers them, handles RTP, codecs and resampling, and connects each call to a call app over
-WebSockets using the jambonz call-app protocol. Your app hears the caller as 16-bit audio at the rate it asks for (8 or 16 kHz typically), speaks back, and decides what
+WebSockets through a simple call-control API<sup>1</sup>. Your app hears the caller as 16-bit audio at the rate it asks for (8 or 16 kHz typically), speaks back, and decides what
 happens next.
 
 It can also anchor a call, staying in its media path, so recorders and real-time analytics receive a read-only copy of
@@ -41,6 +41,8 @@ the audio, and the call can be handed to another handler without moving the call
 
 SIP and RTP run in-process on [rvoip](https://github.com/eisenzopf/rvoip), an open-source Rust SIP and media stack.
 Routing, security, NAT and spreading calls across instances stay with the SBC, OpenSIPS or Kamailio in front.
+
+<sup>1</sup> The call-app API uses the same message model as other industry and open-source call-control APIs, such as [jambonz](https://www.jambonz.org/)'s application WebSocket API, so apps written for those need little or no change. Two wire names come from there and must be matched exactly: the `ws.jambonz.org` WebSocket subprotocol and the `jambonz:error` message type.
 
 ## Demo
 
@@ -54,7 +56,7 @@ videos, stereo audio, decision probabilities, SIP ladders and timings. The page 
 
 | | |
 |---|---|
-| **Call apps** | Call-app protocol (jambonz-compatible) for inbound and outbound calls: verbs `listen`, `pause`, `hangup`, `answer`, the `redirect` command, number-to-app routing. Any language that speaks WebSocket: see the [examples](examples/) |
+| **Call apps** | A WebSocket call-control API for inbound and outbound calls: verbs `listen`, `pause`, `hangup`, `answer`, the `redirect` command, number-to-app routing. Any language that speaks WebSocket: see the [examples](examples/) |
 | **Audio stream** | Two-way L16 over WebSocket at the rate the app picks (8 or 16 kHz typically), barge-in with `killAudio`, DTMF events, playout buffer of 2 s by default and up to 60 s |
 | **Engine VAD and paced playout (opt-in)** | Per `listen`: Silero VAD in the engine (speech events and one clip per utterance instead of a continuous stream) and whole-prompt playout with `mark` events; the app asks, the engine states what it offers |
 | **Telephony** | SIP over UDP and TCP, PCMU and PCMA, hold and resume, session timers, late offer, RFC 4733 DTMF |

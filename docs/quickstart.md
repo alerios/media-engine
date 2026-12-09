@@ -4,7 +4,7 @@ media-engine answers and places SIP calls and streams their audio to **your** ap
 write a small WebSocket server in any language. The engine handles SIP, RTP, codecs, resampling,
 jitter and pacing. This page takes you from a clone to a call reaching your own app in about ten minutes.
 
-**What you get:** call control over a JSON WebSocket (the jambonz call-app protocol), the caller's
+**What you get:** call control over a JSON WebSocket (the call-app API<sup>1</sup>), the caller's
 audio as 16-bit PCM at the rate you choose, audio you send played to the caller, DTMF, barge-in
 (`killAudio`), playback marks, optional voice activity detection in the engine, outbound calls through a REST
 API, and read-only media forks.
@@ -78,7 +78,7 @@ A softphone on another machine needs the engine to advertise a reachable address
 
 ## 4. How the app works
 
-Your server takes two WebSocket connections per call (accept the `ws.jambonz.org` subprotocol on the app socket, as the examples do):
+Your server takes two WebSocket connections per call (accept the `ws.jambonz.org` subprotocol<sup>1</sup> on the app socket, as the examples do):
 
 1. **The app socket** (`/app`, the URL in `APP_ROUTES`). The engine sends `session:new`. You reply
    `{"type":"ack","msgid":<same>,"data":[ ...verbs... ]}`, usually one `listen` verb that points at your
@@ -166,3 +166,7 @@ Every setting is in [configuration.md](configuration.md). What is not supported 
 
 `bash tests/e2e/examples_call.sh` runs both examples against the engine with SIPp: an inbound call to the
 IVR, an inbound call to the listener, and an outbound call to the IVR. CI runs it on every change.
+
+---
+
+<sup>1</sup> The call-app API uses the same message model as other industry and open-source call-control APIs, such as [jambonz](https://www.jambonz.org/)'s application WebSocket API, so apps written for those need little or no change. Two wire names come from there and must be matched exactly: the `ws.jambonz.org` WebSocket subprotocol and the `jambonz:error` message type.
