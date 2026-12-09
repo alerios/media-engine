@@ -1615,8 +1615,8 @@ sequenceDiagram
   <div class="tbl"><table>
     <tr><th>Step</th><th>Calls placed</th><th>Peak concurrent</th><th>Expected outcome</th><th>SIP rejects</th><th>Playout drops</th><th>VAD chunks skipped</th><th>Speech end to decision p50 / p95</th><th>media-engine CPU p95 / RSS</th></tr>
     <tr><td>2,000-call: answering-machine detection, one decision per call, then the person is held</td><td class="num">2,000</td><td class="num">2,000</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">196 / 201 ms</td><td class="num">1,347% (13.5 of 32 cores) / 1.7 GB</td></tr>
-    <tr><td>500-call mixed: person, voicemail, call screener</td><td class="num">2,764</td><td class="num">499</td><td class="num">100%</td><td class="num">n/a</td><td class="num">n/a</td><td class="num">n/a</td><td class="num">312 / 437 ms</td><td class="num">337% (3.4 cores) / n/a</td></tr>
-    <tr><td>Sanity: 10 inbound and 10 outbound across all four answer clips</td><td class="num">20</td><td class="num">n/a</td><td class="num">all</td><td class="num">n/a</td><td class="num">n/a</td><td class="num">n/a</td><td class="num">p95 332 ms</td><td class="num">n/a</td></tr>
+    <tr><td>500-call mixed: person, voicemail, call screener</td><td class="num">2,764</td><td class="num">499</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">312 / 437 ms</td><td class="num">337% (3.4 cores) / 779 MB</td></tr>
+    <tr><td>Sanity: inbound and outbound calls across all four answer clips</td><td class="num">18</td><td class="num">14</td><td class="num">100%</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">p95 332 ms</td><td class="num">7% / 240 MB</td></tr>
   </table></div>
   <p class="small">n/a: not part of the numbers recorded for that step. In the 2,000-call step the held person gets no further decisions, so the decision times above are the one decision each call made.</p>
   <h3>media-engine CPU, in cores of 32</h3>
@@ -1721,7 +1721,7 @@ sequenceDiagram
 
 <section class="slide" id="code">
   <div class="sh"><span class="sn">14</span><span class="eyebrow">Code structure</span></div>
-  <h2>One service, five small crates, about 12,900 lines of our own Rust</h2>
+  <h2>One service, five small crates, about 12,900 lines of our own Rust, tests included</h2>
   <p class="lede2">media-engine wires rvoip to the call-app protocol (jambonz-compatible). The call control sits behind an in-process <code>CallControl</code> trait, so it can be split into its own service later if the Calls REST API needs that. The service also holds anchoring, forks, the Calls API, outbound dialing and the VAD hookup. There is no gRPC and no protobuf any more.</p>
   <div class="plate"><pre class="mermaid">
 flowchart TB
