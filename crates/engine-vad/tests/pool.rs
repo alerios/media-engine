@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use engine_vad::{Model, VadPool, VadSlot};
+use engine_vad::{Model, VadPool, VadRate, VadSlot};
 
 type Factory = engine_vad::ModelFactory;
 
@@ -23,16 +23,27 @@ struct Fake {
 }
 
 impl Model for Fake {
-    fn run(&mut self, input: &[f32], state: &mut [f32], batch: usize) -> anyhow::Result<Vec<f32>> {
+    fn run(
+        &mut self,
+        rate: VadRate,
+        input: &[f32],
+        state: &mut [f32],
+        batch: usize,
+    ) -> anyhow::Result<Vec<f32>> {
         self.batches.lock().unwrap().push(batch);
         self.times.lock().unwrap().push(Instant::now());
-        assert_eq!(input.len(), batch * 576);
+        let (w, ctx, chunk) = (rate.row_input(), rate.context(), rate.chunk());
+        assert_eq!(
+            input.len(),
+            batch * w,
+            "a batch mixes rates or has the wrong width"
+        );
         assert_eq!(state.len(), 2 * batch * 128);
         match self.mode {
             Mode::Energy => Ok((0..batch)
                 .map(|b| {
-                    let row = &input[b * 576 + 64..(b + 1) * 576];
-                    let m = row.iter().map(|x| x.abs()).sum::<f32>() / 512.0;
+                    let row = &input[b * w + ctx..(b + 1) * w];
+                    let m = row.iter().map(|x| x.abs()).sum::<f32>() / chunk as f32;
                     if m > 0.1 { 0.9 } else { 0.1 }
                 })
                 .collect()),
@@ -44,7 +55,7 @@ impl Model for Fake {
                     state[i]
                 })
                 .collect()),
-            Mode::FirstInput => Ok((0..batch).map(|b| input[b * 576]).collect()),
+            Mode::FirstInput => Ok((0..batch).map(|b| input[b * w]).collect()),
             Mode::FailOnce => {
                 if !self.failed {
                     self.failed = true;
@@ -104,7 +115,7 @@ fn chunk(v: f32) -> Vec<f32> {
 #[tokio::test]
 async fn batches_many_slots_in_one_tick() {
     let (pool, batches, _) = pool(Mode::Energy, 1);
-    let mut slots: Vec<VadSlot> = (0..64).map(|_| pool.open()).collect();
+    let mut slots: Vec<VadSlot> = (0..64).map(|_| pool.open(VadRate::Hz16000)).collect();
     for s in &slots {
         s.submit(1, chunk(0.5));
     }
@@ -121,7 +132,7 @@ async fn batches_many_slots_in_one_tick() {
 #[tokio::test]
 async fn generation_change_zeroes_row() {
     let (pool, _, _) = pool(Mode::EchoState, 1);
-    let mut s = pool.open();
+    let mut s = pool.open(VadRate::Hz16000);
     s.submit(7, chunk(0.0));
     assert_eq!(next(&mut s).await, (7, 1.0));
     s.submit(7, chunk(0.0));
@@ -133,7 +144,7 @@ async fn generation_change_zeroes_row() {
 #[tokio::test]
 async fn context_is_last_64_samples_of_previous_chunk() {
     let (pool, _, _) = pool(Mode::FirstInput, 1);
-    let mut s = pool.open();
+    let mut s = pool.open(VadRate::Hz16000);
     let mut c1: Vec<f32> = (0..512).map(|i| i as f32).collect();
     c1[448] = 448.0;
     s.submit(1, c1);
@@ -147,10 +158,10 @@ async fn context_is_last_64_samples_of_previous_chunk() {
 #[tokio::test]
 async fn dropped_slot_with_inflight_chunk() {
     let (pool, _, _) = pool(Mode::Energy, 2);
-    let doomed = pool.open();
+    let doomed = pool.open(VadRate::Hz16000);
     doomed.submit(1, chunk(0.5));
     drop(doomed);
-    let mut slots: Vec<VadSlot> = (0..100).map(|_| pool.open()).collect();
+    let mut slots: Vec<VadSlot> = (0..100).map(|_| pool.open(VadRate::Hz16000)).collect();
     for s in &slots {
         s.submit(1, chunk(0.5));
     }
@@ -165,7 +176,7 @@ async fn dropped_slot_with_inflight_chunk() {
 #[tokio::test]
 async fn model_error_answers_zero_and_counts() {
     let (pool, _, _) = pool(Mode::FailOnce, 1);
-    let mut slots: Vec<VadSlot> = (0..3).map(|_| pool.open()).collect();
+    let mut slots: Vec<VadSlot> = (0..3).map(|_| pool.open(VadRate::Hz16000)).collect();
     for s in &slots {
         s.submit(1, chunk(0.5));
     }
@@ -181,7 +192,7 @@ async fn model_error_answers_zero_and_counts() {
 async fn grid_does_not_drift() {
     let start = Instant::now();
     let (pool, _, times) = pool(Mode::Slow, 1);
-    let mut s = pool.open();
+    let mut s = pool.open(VadRate::Hz16000);
     for _ in 0..50 {
         s.submit(1, chunk(0.0));
         next(&mut s).await;
@@ -217,7 +228,7 @@ async fn grid_does_not_drift() {
 #[tokio::test]
 async fn model_panic_answers_zero_counts_and_thread_survives() {
     let (pool, _, _) = pool(Mode::PanicOnce, 1);
-    let mut a = pool.open();
+    let mut a = pool.open(VadRate::Hz16000);
     a.submit(1, chunk(0.5));
     assert_eq!(next(&mut a).await, (1, 0.0));
     assert_eq!(pool.stats().errors, 1);
@@ -229,8 +240,8 @@ async fn model_panic_answers_zero_counts_and_thread_survives() {
 async fn same_slot_several_requests_one_tick_in_order() {
     // FirstInput answers context[0] = sample 448 of the previous chunk of that slot.
     let (pool, batches, times) = pool(Mode::FirstInput, 1);
-    let mut s = pool.open();
-    let mut other = pool.open();
+    let mut s = pool.open(VadRate::Hz16000);
+    let mut other = pool.open(VadRate::Hz16000);
     // Align with the grid: right after a tick answers, the next one is ~32 ms away.
     other.submit(0, chunk(0.0));
     next(&mut other).await;
@@ -254,7 +265,7 @@ async fn same_slot_several_requests_one_tick_in_order() {
     assert!(t[3].duration_since(t[0]) < Duration::from_millis(16));
     // State carries over between rounds of one tick.
     let (pool, _, _) = self::pool(Mode::EchoState, 1);
-    let mut e = pool.open();
+    let mut e = pool.open(VadRate::Hz16000);
     for _ in 0..3 {
         e.submit(5, chunk(0.0));
     }
@@ -269,8 +280,8 @@ async fn same_slot_several_requests_one_tick_in_order() {
 async fn bursty_arrival_catches_up_without_skips() {
     use engine_vad::{Detector, VadParams};
     let (pool, _, _) = pool(Mode::Energy, 1);
-    let mut slot = pool.open();
-    let mut det = Detector::new(VadParams::default());
+    let mut slot = pool.open(VadRate::Hz16000);
+    let mut det = Detector::new(VadParams::default(), VadRate::Hz16000);
     let frame = vec![100i16; 320]; // 20 ms at 16 kHz
     let mut skipped = 0;
     let mut max_late = 0;
@@ -335,10 +346,62 @@ async fn models_are_built_in_parallel() {
     let pool = VadPool::start(f, 4).unwrap();
     let took = t.elapsed();
     assert!(took < Duration::from_millis(900), "start took {took:?}");
-    let mut s = pool.open();
+    let mut s = pool.open(VadRate::Hz16000);
     s.submit(1, chunk(0.5));
     assert_eq!(next(&mut s).await, (1, 0.9));
     // A failing build fails the start.
     let bad: Factory = Box::new(|| anyhow::bail!("no model"));
     assert!(VadPool::start(bad, 3).is_err());
+}
+
+fn chunk8k(v: f32) -> Vec<f32> {
+    vec![v; 256]
+}
+
+#[tokio::test]
+async fn rates_never_share_a_batch() {
+    let (pool, batches, _) = pool(Mode::Energy, 1);
+    let mut slots: Vec<(VadSlot, bool)> = (0..20)
+        .map(|i| {
+            let k8 = i % 2 == 0;
+            (
+                pool.open(if k8 {
+                    VadRate::Hz8000
+                } else {
+                    VadRate::Hz16000
+                }),
+                k8,
+            )
+        })
+        .collect();
+    for (s, k8) in &slots {
+        s.submit(1, if *k8 { chunk8k(0.5) } else { chunk(0.5) });
+    }
+    for (s, _) in &mut slots {
+        assert_eq!(next(s).await, (1, 0.9));
+    }
+    let mut b = batches.lock().unwrap().clone();
+    b.sort();
+    assert_eq!(b, vec![10, 10], "one batch per rate");
+}
+
+#[tokio::test]
+async fn context_at_8khz_is_last_32_samples() {
+    let (pool, _, _) = pool(Mode::FirstInput, 1);
+    let mut s = pool.open(VadRate::Hz8000);
+    let c1: Vec<f32> = (0..256).map(|i| i as f32).collect();
+    s.submit(1, c1);
+    assert_eq!(next(&mut s).await, (1, 0.0));
+    s.submit(1, chunk8k(0.0));
+    assert_eq!(next(&mut s).await, (1, 224.0));
+}
+
+#[tokio::test]
+async fn wrong_length_chunk_for_the_rate_gets_zero() {
+    let (pool, _, _) = pool(Mode::Energy, 1);
+    let mut s = pool.open(VadRate::Hz8000);
+    s.submit(1, chunk(0.5)); // 512 samples on an 8 kHz slot
+    assert_eq!(next(&mut s).await, (1, 0.0));
+    s.submit(1, chunk8k(0.5));
+    assert_eq!(next(&mut s).await, (1, 0.9));
 }

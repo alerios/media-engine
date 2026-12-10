@@ -89,6 +89,8 @@ else BUILD_FLAG=--build; timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" build sipp 
 timeout "$E2E_TIMEOUT_SECS" "${COMPOSE[@]}" up -d $BUILD_FLAG echo-app media-engine >/dev/null || { fail 0 "compose up"; exit 1; }
 wait_for 60 "engine health" curl -sf http://127.0.0.1:9001/healthz -o /dev/null || { fail 0 "media-engine not healthy"; exit 1; }
 wait_for 60 "echo-app" curl -sf http://127.0.0.1:8091/healthz -o /dev/null || { fail 0 "echo-app not ready"; exit 1; }
+source tests/e2e/wait_sip.sh
+wait_sip_bound "$E2E_SIP_PORT" 30 || { fail 0 "media-engine did not bind SIP"; exit 1; }
 echo "media-engine and echo-app are healthy"
 
 # 2. the sink, the router's leg C (with the handover), then leg B

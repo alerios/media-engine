@@ -52,8 +52,8 @@ impl ListenAction {
         if let Some(e) = &self.parse_error {
             return Err(e.clone());
         }
-        if self.vad.is_some() && self.sample_rate != engine_vad::SAMPLE_RATE {
-            return Err("listen vad needs sampleRate 16000".into());
+        if self.vad.is_some() && engine_vad::VadRate::from_hz(self.sample_rate).is_none() {
+            return Err("listen vad needs sampleRate 8000 or 16000".into());
         }
         let url = url::Url::parse(&self.url).map_err(|_| "listen url is not a valid URL")?;
         match url.scheme() {
@@ -407,13 +407,20 @@ mod tests {
     }
 
     #[test]
-    fn listen_vad_requires_16k() {
+    fn listen_vad_runs_at_8k_or_16k() {
         let l = listen(json!({"sampleRate": 8000, "vad": {"enabled": true}}));
-        assert!(l.validate().is_err());
-        let l = listen(json!({"sampleRate": 8000, "vad": {"enabled": false}}));
         assert!(l.validate().is_ok());
         let l = listen(json!({"sampleRate": 16000, "vad": {"enabled": true}}));
         assert!(l.validate().is_ok());
+        for rate in [24000, 32000, 48000] {
+            let l = listen(json!({"sampleRate": rate, "vad": {"enabled": true}}));
+            assert_eq!(
+                l.validate(),
+                Err("listen vad needs sampleRate 8000 or 16000".into())
+            );
+            let l = listen(json!({"sampleRate": rate, "vad": {"enabled": false}}));
+            assert!(l.validate().is_ok());
+        }
     }
 
     #[test]

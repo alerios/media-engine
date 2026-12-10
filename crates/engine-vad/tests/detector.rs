@@ -1,4 +1,4 @@
-use engine_vad::{Detector, EndReason, VadEvent, VadParams, VadUpdate};
+use engine_vad::{Detector, EndReason, VadEvent, VadParams, VadRate, VadUpdate};
 
 fn chunk(v: i16) -> Vec<i16> {
     vec![v; 512]
@@ -36,29 +36,29 @@ fn ends(ev: &[VadEvent]) -> Vec<&VadEvent> {
 
 #[test]
 fn silence_never_starts() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     assert!(run(&mut d, &rep(0.0, 40)).is_empty());
 }
 
 #[test]
 fn short_blip_below_start_is_ignored() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     assert!(run(&mut d, &cat(&[rep(0.9, 6), rep(0.0, 10)])).is_empty());
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     let ev = run(&mut d, &rep(0.9, 7));
     assert!(matches!(ev[..], [VadEvent::SpeechStart { .. }]));
 }
 
 #[test]
 fn speech_start_ms_is_first_voiced_chunk() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     let ev = run(&mut d, &cat(&[rep(0.0, 10), rep(0.9, 7)]));
     assert_eq!(ev, vec![VadEvent::SpeechStart { ms: 320 }]);
 }
 
 #[test]
 fn pre_roll_is_300ms_of_audio() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     let ev = run(&mut d, &cat(&[rep(0.0, 10), rep(0.9, 7), rep(0.0, 19)]));
     let global: Vec<i16> = (0..36).flat_map(|i| chunk(i as i16)).collect();
     let VadEvent::SpeechEnd {
@@ -76,7 +76,7 @@ fn pre_roll_is_300ms_of_audio() {
 
 #[test]
 fn speech_end_after_end_silence_keeps_trailing() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     let ev = run(&mut d, &cat(&[rep(0.9, 7), rep(0.0, 19)]));
     let e = ends(&ev);
     assert_eq!(e.len(), 1);
@@ -90,10 +90,13 @@ fn speech_end_after_end_silence_keeps_trailing() {
     assert_eq!(*ms, 26 * 32);
     assert_eq!(audio.len(), 4800 + 19 * 512);
 
-    let mut d = Detector::new(VadParams {
-        trailing_ms: 0,
-        ..VadParams::default()
-    });
+    let mut d = Detector::new(
+        VadParams {
+            trailing_ms: 0,
+            ..VadParams::default()
+        },
+        VadRate::Hz16000,
+    );
     let ev = run(&mut d, &cat(&[rep(0.9, 7), rep(0.0, 19)]));
     let VadEvent::SpeechEnd { audio, .. } = ends(&ev)[0] else {
         unreachable!()
@@ -103,10 +106,13 @@ fn speech_end_after_end_silence_keeps_trailing() {
     assert_eq!(*audio.last().unwrap(), 6);
 
     // middle case: floor((608 - 300) / 32) = 9 chunks dropped
-    let mut d = Detector::new(VadParams {
-        trailing_ms: 300,
-        ..VadParams::default()
-    });
+    let mut d = Detector::new(
+        VadParams {
+            trailing_ms: 300,
+            ..VadParams::default()
+        },
+        VadRate::Hz16000,
+    );
     let ev = run(&mut d, &cat(&[rep(0.9, 7), rep(0.0, 19)]));
     let VadEvent::SpeechEnd { audio, .. } = ends(&ev)[0] else {
         unreachable!()
@@ -116,7 +122,7 @@ fn speech_end_after_end_silence_keeps_trailing() {
 
 #[test]
 fn speaking_events_every_progress_ms() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     let ev = run(&mut d, &rep(0.9, 20));
     let ms: Vec<u64> = ev
         .iter()
@@ -130,10 +136,13 @@ fn speaking_events_every_progress_ms() {
 
 #[test]
 fn max_utterance_truncates_and_reports_max() {
-    let mut d = Detector::new(VadParams {
-        max_utterance_ms: 1000,
-        ..VadParams::default()
-    });
+    let mut d = Detector::new(
+        VadParams {
+            max_utterance_ms: 1000,
+            ..VadParams::default()
+        },
+        VadRate::Hz16000,
+    );
     let ev = run(&mut d, &rep(0.9, 40));
     let VadEvent::SpeechEnd {
         reason,
@@ -151,10 +160,13 @@ fn max_utterance_truncates_and_reports_max() {
 
 #[test]
 fn end_silence_zero_never_ends_on_silence() {
-    let mut d = Detector::new(VadParams {
-        end_silence_ms: 0,
-        ..VadParams::default()
-    });
+    let mut d = Detector::new(
+        VadParams {
+            end_silence_ms: 0,
+            ..VadParams::default()
+        },
+        VadRate::Hz16000,
+    );
     let ev = run(&mut d, &cat(&[rep(0.9, 7), rep(0.0, 100)]));
     assert!(ends(&ev).is_empty());
     d.apply(&VadUpdate {
@@ -170,7 +182,7 @@ fn end_silence_zero_never_ends_on_silence() {
 
 #[test]
 fn stale_generation_result_is_ignored() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     d.push(&chunk(1));
     let (g, _) = d.next_for_inference().unwrap();
     assert_eq!(g, 0);
@@ -188,7 +200,7 @@ fn stale_generation_result_is_ignored() {
 
 #[test]
 fn disarmed_feeds_ring_without_inference() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     d.apply(&VadUpdate {
         armed: Some(false),
         ..VadUpdate::default()
@@ -214,11 +226,14 @@ fn disarmed_feeds_ring_without_inference() {
 
 #[test]
 fn skip_backlog_presets_zero_and_keeps_audio() {
-    let mut d = Detector::new(VadParams {
-        end_silence_ms: 128,
-        trailing_ms: 0,
-        ..VadParams::default()
-    });
+    let mut d = Detector::new(
+        VadParams {
+            end_silence_ms: 128,
+            trailing_ms: 0,
+            ..VadParams::default()
+        },
+        VadRate::Hz16000,
+    );
     for i in 0..40 {
         d.push(&chunk(i));
     }
@@ -241,7 +256,7 @@ fn skip_backlog_presets_zero_and_keeps_audio() {
 
 #[test]
 fn disarm_drops_open_utterance() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     let ev = run(&mut d, &rep(0.9, 7));
     assert!(matches!(ev[..], [VadEvent::SpeechStart { .. }]));
     d.apply(&VadUpdate {
@@ -258,7 +273,7 @@ fn disarm_drops_open_utterance() {
 
 #[test]
 fn several_in_flight_applied_in_order() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     for i in 0..10 {
         d.push(&chunk(i));
     }
@@ -299,7 +314,7 @@ fn several_in_flight_applied_in_order() {
 
 #[test]
 fn reset_with_several_in_flight_ignores_all_stale() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     for i in 0..6 {
         d.push(&chunk(i));
     }
@@ -323,7 +338,7 @@ fn reset_with_several_in_flight_ignores_all_stale() {
 
 #[test]
 fn disarm_with_several_in_flight_waits_for_all_results() {
-    let mut d = Detector::new(VadParams::default());
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz16000);
     for i in 0..3 {
         d.push(&chunk(i));
     }
@@ -338,4 +353,43 @@ fn disarm_with_several_in_flight_waits_for_all_results() {
     assert!(d.on_prob(0, 0.9).is_empty());
     // Last result in: the queue drained to the ring.
     assert_eq!(d.backlog(), 0);
+}
+
+/// 8 kHz: 256-sample chunks, the same 32 ms timing, and a clip at 8 samples per ms.
+#[test]
+fn eight_khz_uses_256_sample_chunks_and_same_timing() {
+    let mut d = Detector::new(VadParams::default(), VadRate::Hz8000);
+    let mut ev = Vec::new();
+    let probs = cat(&[rep(0.0, 20), rep(0.9, 20), rep(0.0, 25)]);
+    // 20 ms frames of 160 samples, as the 8 kHz call leg delivers them: 8 frames make 5 chunks.
+    let pcm: Vec<i16> = (0..probs.len() * 256).map(|i| (i / 256) as i16).collect();
+    let mut answered = 0;
+    for frame in pcm.chunks(160) {
+        d.push(frame);
+        while let Some((g, samples)) = d.next_for_inference() {
+            assert_eq!(samples.len(), 256);
+            ev.extend(d.on_prob(g, probs[answered]));
+            answered += 1;
+        }
+    }
+    assert_eq!(answered, probs.len());
+    assert!(matches!(ev[0], VadEvent::SpeechStart { ms: 640 }), "{ev:?}");
+    let e = ends(&ev);
+    assert_eq!(e.len(), 1);
+    let VadEvent::SpeechEnd {
+        reason,
+        duration_ms,
+        audio,
+        ..
+    } = e[0]
+    else {
+        unreachable!()
+    };
+    assert_eq!(*reason, EndReason::Silence);
+    assert_eq!(audio.len() as u64, duration_ms * 8, "8 samples per ms");
+    // 300 ms pre-roll + 20 voiced chunks + 600 ms trailing silence (19 chunks rounded down)
+    assert!(
+        *duration_ms >= 300 + 640 && *duration_ms <= 300 + 640 + 640,
+        "{duration_ms}"
+    );
 }

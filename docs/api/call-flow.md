@@ -142,7 +142,7 @@ no text-to-speech or file playback in the engine: send your own audio on the med
   whole prompt at once; the engine paces it out at 20 ms. When the buffer is full the oldest audio is dropped.
 * `passDtmf: true`: DTMF digits (RFC 4733, payload type 101) arrive on the media socket as
   `{"event":"dtmf","dtmf":"5","duration":160}`.
-* `vad: {enabled: true, ...}` (needs `sampleRate` 16000 and the engine's VAD model): instead of
+* `vad: {enabled: true, ...}` (needs `sampleRate` 8000 or 16000 and the engine's VAD model; 8000 is the phone leg's own rate, so nothing is resampled): instead of
   continuous audio, the app gets `{"event":"vad", ...}` events and one binary clip per utterance.
   The first media frame says `capabilities.vad: false` when the engine has no model; the stream is
   then the plain continuous one.

@@ -22,7 +22,7 @@ use engine_media::resample::Resampler;
 use engine_stream::listen::{
     CloseInfo, ListenConfig, ListenStream, WRITE_TIMEOUT, connect_with_write_timeout,
 };
-use engine_vad::{Detector, VadEvent, VadParams, VadPool, VadSlot, VadUpdate};
+use engine_vad::{Detector, VadEvent, VadParams, VadPool, VadRate, VadSlot, VadUpdate};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -201,17 +201,20 @@ impl Active {
         metrics: &Arc<Metrics>,
     ) -> Self {
         let resample = rate != CALL_RATE;
-        let vad = vad.map(|(pool, params)| {
+        // `validate` admits VAD only at 8000 or 16000: the detector runs at the stream rate, so an
+        // 8 kHz stream feeds the call's own audio with no resampling.
+        let vad = vad.and_then(|(pool, params)| {
+            let vrate = VadRate::from_hz(rate)?;
             metrics.gauge_inc("vad_streams_active");
             // The receiver moves into VadState so the select! can poll it next to the stream's
             // close signal (both would otherwise borrow the stream).
             let updates = std::mem::replace(stream.vad_updates(), mpsc::unbounded_channel().1);
-            VadState {
-                det: Detector::new(params),
-                slot: pool.open(),
+            Some(VadState {
+                det: Detector::new(params, vrate),
+                slot: pool.open(vrate),
                 updates,
                 metrics: metrics.clone(),
-            }
+            })
         });
         Self {
             stream,
@@ -231,21 +234,27 @@ impl Active {
     }
 
     fn feed(&mut self, pcm: &[i16], metrics: &Metrics) {
-        match &mut self.up {
-            Some(r) => r.process(pcm, &mut self.up_buf),
-            None => self.up_buf.extend_from_slice(pcm),
-        }
         if let Some(v) = &mut self.vad {
-            // Engine VAD: no continuous audio goes to the app, the detector gets the same
-            // 16 kHz samples the stream would have carried.
-            v.det.push(&self.up_buf);
-            self.up_buf.clear();
+            // Engine VAD: no continuous audio goes to the app, the detector gets the samples the
+            // stream would have carried. At 8 kHz that is the call's own frame, with no copy.
+            match &mut self.up {
+                Some(r) => {
+                    r.process(pcm, &mut self.up_buf);
+                    v.det.push(&self.up_buf);
+                    self.up_buf.clear();
+                }
+                None => v.det.push(pcm),
+            }
             let skipped = v.det.skip_backlog();
             if skipped > 0 {
                 metrics.add("vad_chunks_skipped_total", skipped as u64);
             }
             v.submit();
             return;
+        }
+        match &mut self.up {
+            Some(r) => r.process(pcm, &mut self.up_buf),
+            None => self.up_buf.extend_from_slice(pcm),
         }
         while self.up_buf.len() >= self.frame {
             let f: Vec<i16> = self.up_buf.drain(..self.frame).collect();
