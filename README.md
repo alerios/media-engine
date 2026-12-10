@@ -78,6 +78,15 @@ flowchart LR
   ops["Operator"] -->|"REST /v1/calls"| eng
 ```
 
+### Inside the engine
+
+<p align="center">
+  <img src="docs/assets/media-engine-isometric.svg" alt="Isometric diagram of media-engine: the rvoip SIP and RTP core, call control, the app socket client, the media bridge, engine VAD, the media stream, anchoring and forks, the Calls API and health, all in one Rust process, between the SBC and your call app" width="860">
+</p>
+
+Everything above runs in one process. Dashed blocks are outside the engine; the moving lines show which way each flow goes.
+The diagram is drawn by [`docs/assets/isometric/diagrams.py`](docs/assets/isometric/diagrams.py).
+
 ## Quick start
 
 Linux with Docker. Run the engine and an example app, then call it:
