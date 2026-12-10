@@ -140,7 +140,7 @@ a caller ID on a real network, have your SBC set it, for example from an `X-` he
   (examples/python-listener). To copy the audio of calls that another system handles, anchor them in
   the engine and start read-only media forks (`POST /v1/calls/{callId}/forks`,
   [sip-headers.md](api/sip-headers.md)).
-* **Voice bot with turn taking:** `listen` with `"vad":{"enabled":true}` and `sampleRate` 16000. The
+* **Voice bot with turn taking:** `listen` with `"vad":{"enabled":true}` and `sampleRate` 8000 (or 16000). The
   engine sends `speechStart`/`speechEnd` events and one clip per utterance, so your app does no VAD
   (`ENGINE_VAD=1 python listener.py`). The model ships in the Docker image; outside it, run
   `scripts/fetch_vad_model.sh` and set `VAD_MODEL_PATH`.

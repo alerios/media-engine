@@ -1,13 +1,12 @@
 use std::collections::VecDeque;
 
-use crate::{CHUNK, CHUNK_MS};
+use crate::{CHUNK_MS, VadRate};
 
 /// Chunks waiting (not in flight) beyond this many get probability 0 in `skip_backlog` (about 1 s).
 const BACKLOG_KEEP: usize = 31;
 /// Chunks of one call handed to the model at once. More than one lets a call pay back lost
 /// ticks (an RTP burst after a gap, a late resubmit): the pool runs them in order within a tick.
 pub const MAX_IN_FLIGHT: usize = 8;
-const SAMPLES_PER_MS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VadParams {
@@ -88,6 +87,7 @@ struct Chunk {
 
 pub struct Detector {
     params: VadParams,
+    rate: VadRate,
     armed: bool,
     generation: u64,
     leftover: Vec<i16>,
@@ -107,9 +107,10 @@ pub struct Detector {
 }
 
 impl Detector {
-    pub fn new(params: VadParams) -> Self {
+    pub fn new(params: VadParams, rate: VadRate) -> Self {
         let mut d = Self {
             params,
+            rate,
             armed: true,
             generation: 0,
             leftover: Vec::new(),
@@ -140,8 +141,12 @@ impl Detector {
         &self.params
     }
 
+    pub fn rate(&self) -> VadRate {
+        self.rate
+    }
+
     fn ring_len(&self) -> usize {
-        self.params.pre_roll_ms as usize * SAMPLES_PER_MS
+        self.params.pre_roll_ms as usize * self.rate.samples_per_ms()
     }
 
     /// Chunks queued (waiting, in flight, or answered but behind an unanswered one).
@@ -155,7 +160,7 @@ impl Detector {
         self.in_flight = 0;
         let n = self.ring_len();
         self.ring.clear();
-        self.ring.reserve(n + CHUNK);
+        self.ring.reserve(n + self.rate.chunk());
         self.ring.resize(n, 0);
         self.t_ms = 0;
         self.drop_utterance();
@@ -170,19 +175,20 @@ impl Detector {
         self.utterance.clear();
     }
 
-    /// Feed 16 kHz audio of any length; whole 512-sample chunks are queued (or, while disarmed
-    /// with nothing pending, applied to the pre-roll ring at once).
+    /// Feed audio at the detector's rate, of any length; whole 32 ms chunks are queued (or, while
+    /// disarmed with nothing pending, applied to the pre-roll ring at once).
     pub fn push(&mut self, pcm: &[i16]) {
+        let chunk = self.rate.chunk();
         self.leftover.extend_from_slice(pcm);
-        let whole = self.leftover.len() / CHUNK * CHUNK;
+        let whole = self.leftover.len() / chunk * chunk;
         if whole == 0 {
             return;
         }
         let rest = self.leftover.split_off(whole);
         let ready = std::mem::replace(&mut self.leftover, rest);
-        for c in ready.as_chunks::<CHUNK>().0 {
+        for c in ready.chunks_exact(chunk) {
             if !self.armed && self.queue.is_empty() {
-                self.apply_chunk(c.as_slice(), None, &mut Vec::new());
+                self.apply_chunk(c, None, &mut Vec::new());
             } else {
                 self.queue.push_back(Chunk {
                     samples: c.to_vec(),
@@ -343,7 +349,7 @@ impl Detector {
                         .saturating_sub(u64::from(self.params.trailing_ms))
                         / u64::from(CHUNK_MS))
                     .min(silent_chunks) as usize;
-                    let drop = (drop_chunks * CHUNK).min(self.utterance.len());
+                    let drop = (drop_chunks * self.rate.chunk()).min(self.utterance.len());
                     let keep = self.utterance.len() - drop;
                     self.finish(EndReason::Silence, keep, events);
                     return;
@@ -351,7 +357,7 @@ impl Detector {
             }
         }
         if self.in_speech {
-            let max = self.params.max_utterance_ms as usize * SAMPLES_PER_MS;
+            let max = self.params.max_utterance_ms as usize * self.rate.samples_per_ms();
             if self.utterance.len() >= max {
                 self.finish(EndReason::Max, max, events);
             }
@@ -361,7 +367,7 @@ impl Detector {
     fn finish(&mut self, reason: EndReason, keep: usize, events: &mut Vec<VadEvent>) {
         let mut audio = std::mem::take(&mut self.utterance);
         audio.truncate(keep);
-        let duration_ms = (audio.len() / SAMPLES_PER_MS) as u64;
+        let duration_ms = (audio.len() / self.rate.samples_per_ms()) as u64;
         self.drop_utterance();
         events.push(VadEvent::SpeechEnd {
             reason,

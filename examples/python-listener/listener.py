@@ -28,7 +28,7 @@ PORT = int(os.environ.get("PORT", "8090"))
 PUBLIC_HOST = os.environ.get("PUBLIC_HOST", "127.0.0.1")
 MAX_SECONDS = float(os.environ.get("MAX_SECONDS", "0"))
 ENGINE_VAD = os.environ.get("ENGINE_VAD") == "1"
-RATE = 16000  # engine VAD needs 16000; the engine resamples the 8 kHz phone leg for us
+RATE = 8000  # the phone leg's own rate: nothing is resampled (engine VAD runs at 8000 or 16000)
 OUT = pathlib.Path("recordings")
 
 

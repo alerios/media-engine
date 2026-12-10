@@ -119,7 +119,7 @@ import sys, wave, array, math
 w = wave.open(sys.argv[1]); n = w.getnframes(); r = w.getframerate(); a = array.array("h", w.readframes(n))
 rms = math.sqrt(sum(x * x for x in a) / max(1, len(a)))
 print(f"recording {sys.argv[1]}: {n / r:.2f} s at {r} Hz, rms {rms:.0f}")
-sys.exit(0 if n / r >= 3 and r == 16000 and rms > 100 else 1)
+sys.exit(0 if n / r >= 3 and r == 8000 and rms > 100 else 1)
 EOF
 fi
 

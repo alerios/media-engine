@@ -12,7 +12,8 @@ info:
     samples (`sampleRate / 25` bytes).
 
     * `listen`: a call app's media socket (the `listen` verb of the call-app protocol). Two-way,
-      mono, any rate that is a multiple of 50 up to 96000 (16000 is common for speech pipelines). Plain `ws://`
+      mono, any rate that is a multiple of 50 up to 96000. The call leg is 8 kHz: 8000 needs no
+      resampling, 16000 is common for speech models. Plain `ws://`
       only.
     * `fork`: a media fork pushed to a fork target (Calls API `POST /v1/calls/{callId}/forks`) from
       an anchored call. One-way: the engine sends, anything the target sends is ignored. Mono
@@ -203,7 +204,7 @@ components:
             callId: c1
             from: '"Alice" <sip:alice@example.com>;tag=1'
             to: <sip:1234@example.com>
-            sampleRate: 16000
+            sampleRate: 8000
             metadata: {}
             capabilities:
               vad: true
@@ -377,17 +378,17 @@ components:
       title: Utterance (binary message)
       summary: Engine to app. One clip, right after its speechEnd.
       description: |
-        L16 LE mono 16 kHz: the pre-roll (`preRollMs`, zero-padded at the start of the stream or
+        L16 LE mono at the stream's `sampleRate` (8000 or 16000): the pre-roll (`preRollMs`, zero-padded at the start of the stream or
         after a reset), the speech, and `trailingMs` of the ending silence (all of it when the
-        reason is `max`). The size is the `bytes` of the `speechEnd` before it. At most 30 s,
-        960000 bytes.
+        reason is `max`). The size is the `bytes` of the `speechEnd` before it. At most 30 s:
+        480000 bytes at 8000 Hz, 960000 at 16000.
       contentType: application/octet-stream
       payload:
         type: string
         format: binary
       examples:
-        - name: 2.24 s clip
-          payload: '<71680 bytes: 35840 int16 little-endian samples at 16000 Hz>'
+        - name: 2.24 s clip at 8000 Hz
+          payload: '<35840 bytes: 17920 int16 little-endian samples at 8000 Hz>'
     forkMetadata:
       name: forkMetadata
       title: Fork metadata (text frame)

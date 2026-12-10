@@ -2,7 +2,7 @@
 
 use engine_common::health::Metrics;
 use engine_stream::listen::ListenConfig;
-use engine_vad::{Model, VadParams, VadPool};
+use engine_vad::{Model, VadParams, VadPool, VadRate};
 use futures_util::{SinkExt, StreamExt};
 use media_engine::bridge::{
     AudioIn, AudioOut, BoxFuture, BridgeConfig, BridgeHandle, CallMediaIo, spawn,
@@ -29,14 +29,23 @@ impl AudioOut for FakeOut {
     }
 }
 
-/// Probability 0.9 when the 512-sample chunk's RMS is above 1000, else 0.1.
+/// Probability 0.9 when the 32 ms chunk's RMS is above 1000, else 0.1 (either rate).
 struct FakeModel;
 impl Model for FakeModel {
-    fn run(&mut self, input: &[f32], _state: &mut [f32], batch: usize) -> anyhow::Result<Vec<f32>> {
+    fn run(
+        &mut self,
+        rate: VadRate,
+        input: &[f32],
+        _state: &mut [f32],
+        batch: usize,
+    ) -> anyhow::Result<Vec<f32>> {
+        let (w, ctx) = (rate.row_input(), rate.context());
+        assert_eq!(input.len(), batch * w);
         Ok((0..batch)
             .map(|r| {
-                let row = &input[r * 576 + 64..(r + 1) * 576];
-                let ms: f32 = row.iter().map(|x| (x * 32768.0).powi(2)).sum::<f32>() / 512.0;
+                let row = &input[r * w + ctx..(r + 1) * w];
+                let ms: f32 =
+                    row.iter().map(|x| (x * 32768.0).powi(2)).sum::<f32>() / row.len() as f32;
                 if ms.sqrt() > 1000.0 { 0.9 } else { 0.1 }
             })
             .collect())
@@ -118,9 +127,13 @@ async fn server() -> Srv {
 }
 
 fn lcfg(url: &str, vad: bool, caps: Option<Value>) -> ListenConfig {
+    lcfg_at(url, vad, caps, 16000)
+}
+
+fn lcfg_at(url: &str, vad: bool, caps: Option<Value>, sample_rate: u32) -> ListenConfig {
     ListenConfig {
         url: url.parse().unwrap(),
-        sample_rate: 16000,
+        sample_rate,
         bidirectional: true,
         metadata: json!({}),
         max_buffer_ms: 2000,
@@ -208,6 +221,40 @@ async fn vad_stream_sends_events_and_one_utterance() {
     assert!(!binaries.contains(&640));
     assert_eq!(counter(&c.metrics, "vad_utterances_total"), 1);
     assert_eq!(c.metrics.gauge_get("vad_streams_active"), 1);
+    assert_eq!(counter(&c.metrics, "stream_frames_out_total"), 0);
+}
+
+/// At 8 kHz the detector takes the call's own frames: one clip at 16 bytes per ms.
+#[tokio::test]
+async fn vad_at_8khz_sends_one_8khz_utterance() {
+    let mut srv = server().await;
+    let c = call(Some(pool()));
+    let caps = json!({"vad": true, "marks": true, "maxBufferMs": 2000});
+    c.bridge
+        .start_stream(lcfg_at(&srv.url, true, Some(caps), 8000))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    feed(&c, silence(1000)).await;
+    feed(&c, tone(1000)).await;
+    feed(&c, silence(1000)).await;
+    let msgs = drain(&mut srv, Duration::from_millis(700)).await;
+    let t = texts(&msgs);
+    assert_eq!(t[0]["sampleRate"], 8000);
+    assert_eq!(vad_events(&t, "speechStart").len(), 1);
+    let ends = vad_events(&t, "speechEnd");
+    assert_eq!(ends.len(), 1, "{t:?}");
+    let bytes = ends[0]["bytes"].as_u64().unwrap();
+    let dur = ends[0]["durationMs"].as_u64().unwrap();
+    assert_eq!(bytes, dur * 16, "8000 Hz L16 is 16 bytes per ms");
+    let binaries: Vec<usize> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            Message::Binary(b) => Some(b.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(binaries, vec![bytes as usize]);
     assert_eq!(counter(&c.metrics, "stream_frames_out_total"), 0);
 }
 
