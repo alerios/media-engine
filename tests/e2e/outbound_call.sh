@@ -85,6 +85,8 @@ for url in http://127.0.0.1:9001/healthz http://127.0.0.1:8091/healthz; do
   done
 done
 echo "media-engine health and echo-app are 200"
+source tests/e2e/wait_sip.sh
+wait_sip_bound "$E2E_SIP_PORT" 30 || { fail "media-engine did not bind SIP"; exit 1; }
 
 # 3. the callee: SIPp UAS answering after 1 s and playing the tone; the pcap path is substituted into a temp copy.
 sed 's#@PCAP@#/work/tests/sipp/pcap/tone_1khz_pcmu.pcap#' tests/sipp/uas_play.xml > "$WORK/uas_play.xml"

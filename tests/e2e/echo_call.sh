@@ -61,6 +61,8 @@ until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8091/healthz)
   sleep 1
 done
 echo "media-engine health and echo-app are 200"
+source tests/e2e/wait_sip.sh
+wait_sip_bound "$E2E_SIP_PORT" 30 || { fail "media-engine did not bind SIP"; exit 1; }
 
 # 3. the call
 # SIPp runs as a container (host network, CAP_NET_RAW for pcap playback; scenarios mounted).

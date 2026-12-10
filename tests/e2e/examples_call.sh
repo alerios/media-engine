@@ -71,26 +71,19 @@ rm -rf examples/python-listener/recordings
 
 # --- the engine ---
 if [ "${NO_BUILD:-0}" = 1 ]; then BUILD_FLAG=--no-build; else BUILD_FLAG=--build; timeout 1500 "${COMPOSE[@]}" build sipp || { fail "build sipp"; exit 1; }; fi
-# /healthz answers before SIP binds, so wait for the SIP port itself. CI runs this right after other e2e scripts on the
-# same port; a socket that is still closing makes the bind fail and the engine exit, so wait for the port and retry once.
-sip_free() { ! ss -H -uan "sport = :$E2E_SIP_PORT" | grep -q . && ! ss -H -tan "sport = :$E2E_SIP_PORT" | grep -q .; }
-sip_bound() { ss -H -uln "sport = :$E2E_SIP_PORT" | grep -q .; }
-start_engine() {
-  for _ in $(seq 1 15); do sip_free && break; sleep 1; done
-  timeout 1500 "${COMPOSE[@]}" up -d $BUILD_FLAG media-engine || return 1
-  waitfor http://127.0.0.1:9001/healthz "media-engine :9001" 60
-  for _ in $(seq 1 20); do
-    sip_bound && return 0
-    [ -n "$("${COMPOSE[@]}" ps -q --status running media-engine)" ] || break
-    sleep 1
-  done
-  echo "media-engine did not bind SIP port $E2E_SIP_PORT; sockets on it:" >&2
-  ss -H -uanp "sport = :$E2E_SIP_PORT" >&2; ss -H -tanp "sport = :$E2E_SIP_PORT" >&2
+# CI runs this right after other e2e scripts on the same port: wait until their sockets are gone.
+for _ in $(seq 1 15); do
+  ss -H -uan "sport = :$E2E_SIP_PORT" | grep -q . || ss -H -tan "sport = :$E2E_SIP_PORT" | grep -q . || break
+  sleep 1
+done
+timeout 1500 "${COMPOSE[@]}" up -d $BUILD_FLAG media-engine || { fail "compose up"; exit 1; }
+waitfor http://127.0.0.1:9001/healthz "media-engine :9001" 60
+source tests/e2e/wait_sip.sh
+wait_sip_bound "$E2E_SIP_PORT" 30 || {
+  ss -H -uanp "sport = :$E2E_SIP_PORT" >&2
   "${COMPOSE[@]}" logs --no-color --tail=20 media-engine >&2
-  return 1
+  fail "media-engine did not bind SIP port $E2E_SIP_PORT"; exit 1
 }
-start_engine || { echo "retrying the engine start once" >&2; "${COMPOSE[@]}" rm -sf media-engine >/dev/null 2>&1; sleep 3; start_engine; } ||
-  { fail "media-engine did not start (SIP port $E2E_SIP_PORT)"; exit 1; }
 
 sipp() { timeout 120 "${COMPOSE[@]}" run --rm -T sipp "$@" -i 127.0.0.1 -mi 127.0.0.1 -m 1 -nostdin >"$WORK/sipp.log" 2>&1; }
 

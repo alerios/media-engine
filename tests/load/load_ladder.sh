@@ -193,6 +193,7 @@ if [ "$STACK" = 1 ]; then
   fi
 fi
 for s in $ENGINE_SVCS; do waitfor "http://${ENGINE_METRICS_HOST}:${s#*:}/healthz" "engine ${s%%:*}" 60; done
+if [ "$STACK" = 1 ]; then source tests/e2e/wait_sip.sh; wait_sip_bound "$E2E_SIP_PORT" 30 || exit 1; fi
 if [ "$VOICEAPP_WORKERS" -gt 1 ] || [ -n "${VOICEAPP_METRICS_URLS:-}" ]; then
   for u in "${VA_URL_LIST[@]}"; do waitfor "$u" "voice-app $u" 30; done
 else waitfor "${VOICEAPP_METRICS_URL%/metrics}/healthz" voice-app 30; fi

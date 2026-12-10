@@ -104,7 +104,8 @@ cargo deny check
   at build into `/opt/models/silero_vad.onnx` (compose sets `VAD_MODEL_PATH`); locally run `scripts/fetch_vad_model.sh`.
   The pool starts before SIP is ready: the per-thread models load in parallel (about 2 s whatever `VAD_THREADS` is) and
   `/healthz` is already served (green) during that load, before SIP binds; readiness probes that need SIP should check
-  the SIP port, not only `/healthz`. Each call keeps up to 8 chunks in flight (FIFO, applied in
+  the SIP port, not only `/healthz` (the e2e and load scripts do, with `tests/e2e/wait_sip.sh`: a SIPp started in that gap
+  takes the free SIP port and the engine exits). Each call keeps up to 8 chunks in flight (FIFO, applied in
   order) so a burst after an RTP gap is paid back within a few ticks. Wire details: `docs/api/media-stream.asyncapi.yaml`.
 - Metrics (`:9001/metrics`): `rtp_packets_out_total` = playout audio frames sent to rvoip (not silence);
   silence fill is counted in `rtp_silence_frames_out_total`.
