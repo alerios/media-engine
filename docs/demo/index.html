@@ -227,7 +227,7 @@ audio{width:100%;margin:6px 0 10px}
     <li><b>Voice detection in the engine</b>Silero VAD runs across all calls; your app gets one clip per utterance</li>
     <li><b>2,000 calls on one server</b>13.5 of 32 cores and 1.7 GB, with a real decision model on one GPU</li>
   </ul>
-  <div class="cta"><a class="pri" href="#results">Watch the demo calls</a><a href="https://github.com/alerios/media-engine">media-engine on GitHub</a><a href="https://github.com/alerios/voice-jev">voice-jev on GitHub</a></div>
+  <div class="cta"><a class="pri" href="#results">Watch the demo calls</a><a href="https://github.com/alerios/rust-media-engine">media-engine on GitHub</a><a href="https://github.com/alerios/voice-jev">voice-jev on GitHub</a></div>
   <div class="meta"><span>demo app <b>voice-jev booking assistant</b></span><span>decision <b>Gemini, audio in</b></span><span>voice <b>Cloudflare TTS</b></span><span>result <b>3 / 3 calls right</b></span></div>
 </section>
 
@@ -1735,7 +1735,7 @@ sequenceDiagram
     <tr><td>Outbound calls, placed by REST</td><td><span class="pill p-green">built</span></td><td>REST API, call-app protocol</td></tr>
     <tr><td>Engine VAD, one clip per utterance, marks, long playout buffer</td><td><span class="pill p-green">built</span></td><td>Media stream</td></tr>
   </table></div>
-  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. The call-app API uses the same message model as other industry and open-source call-control APIs, such as jambonz's, so apps written for those need little or no change. Paths are relative to the root of <a href="https://github.com/alerios/media-engine">github.com/alerios/media-engine</a>.</p>
+  <p class="small">The AsyncAPI files are viewed in AsyncAPI Studio or any AsyncAPI 3 viewer; there is no generated HTML. The call-app API uses the same message model as other industry and open-source call-control APIs, such as jambonz's, so apps written for those need little or no change. Paths are relative to the root of <a href="https://github.com/alerios/rust-media-engine">github.com/alerios/rust-media-engine</a>.</p>
 </section>
 
 <section class="slide" id="proves">
@@ -1869,8 +1869,8 @@ docs/{api,decisions,runbooks,load,demo}/</pre>
 <section class="slide" id="repro">
   <div class="sh"><span class="sn">16</span><span class="eyebrow">Try it</span></div>
   <h2>Run the same calls on your machine</h2>
-  <p class="lede2">One script starts the Decision Engine and voice-app from a <a href="https://github.com/alerios/voice-jev">voice-jev</a> checkout next to <a href="https://github.com/alerios/media-engine">media-engine</a>, brings up media-engine with docker compose, plays the recorded caller clips with SIPp and tears everything down on exit. Vendor credentials stay in voice-jev's gitignored <code>.env</code> and are never printed. Without credentials it runs on the mock decision profile and mock TTS.</p>
-  <pre class="code">git clone https://github.com/alerios/media-engine
+  <p class="lede2">One script starts the Decision Engine and voice-app from a <a href="https://github.com/alerios/voice-jev">voice-jev</a> checkout next to <a href="https://github.com/alerios/rust-media-engine">media-engine</a>, brings up media-engine with docker compose, plays the recorded caller clips with SIPp and tears everything down on exit. Vendor credentials stay in voice-jev's gitignored <code>.env</code> and are never printed. Without credentials it runs on the mock decision profile and mock TTS.</p>
+  <pre class="code">git clone https://github.com/alerios/rust-media-engine media-engine
 git clone https://github.com/alerios/voice-jev
 cd media-engine
 export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$PATH
@@ -1903,7 +1903,7 @@ SIPP=1 cargo test -p media-engine --test sipp -- --ignored</pre>
     </table></div>
     <p class="small">The raw captures and logs are not published; the excerpts on the call slides come from them.</p>
   </div></details>
-  <div class="foot">media-engine demo · three demo calls recorded 2026-11-30T22:12:01Z; load results 2026-12-09 · rvoip-sip 0.5.1 · scripted SIPp caller on loopback, real Gemini decision, real Cloudflare TTS · <a href="https://github.com/alerios/media-engine">media-engine</a> and <a href="https://github.com/alerios/voice-jev">voice-jev</a> are Apache-2.0.</div>
+  <div class="foot">media-engine demo · three demo calls recorded 2026-11-30T22:12:01Z; load results 2026-12-09 · rvoip-sip 0.5.1 · scripted SIPp caller on loopback, real Gemini decision, real Cloudflare TTS · <a href="https://github.com/alerios/rust-media-engine">media-engine</a> and <a href="https://github.com/alerios/voice-jev">voice-jev</a> are Apache-2.0.</div>
 </section>
 </main>
 </div>

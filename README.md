@@ -8,17 +8,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alerios/media-engine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alerios/media-engine/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/alerios/rust-media-engine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/alerios/rust-media-engine/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <img alt="Rust 1.100, edition 2024" src="https://img.shields.io/badge/rust-1.100%20%C2%B7%20edition%202024-orange?logo=rust">
   <a href="https://github.com/eisenzopf/rvoip"><img alt="Built on rvoip-sip 0.5.1" src="https://img.shields.io/badge/built%20on-rvoip--sip%200.5.1-8a2be2"></a>
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-lightgrey?logo=linux&logoColor=white">
   <a href="docs/api/openapi.json"><img alt="OpenAPI 3.1" src="https://img.shields.io/badge/OpenAPI-3.1-6ba539?logo=openapiinitiative&logoColor=white"></a>
-  <a href="https://alerios.github.io/media-engine/demo/"><img alt="Live demo" src="https://img.shields.io/badge/demo-live-0b7285"></a>
+  <a href="https://alerios.github.io/rust-media-engine/demo/"><img alt="Live demo" src="https://img.shields.io/badge/demo-live-0b7285"></a>
 </p>
 
 <p align="center">
-  <a href="https://alerios.github.io/media-engine/demo/">Demo</a> ·
+  <a href="https://alerios.github.io/rust-media-engine/demo/">Demo</a> ·
   <a href="#features">Features</a> ·
   <a href="#how-it-fits">How it fits</a> ·
   <a href="docs/quickstart.md">Quick start</a> ·
@@ -46,9 +46,9 @@ Routing, security, NAT and spreading calls across instances stay with the SBC, O
 
 ## Demo
 
-<a href="https://alerios.github.io/media-engine/demo/"><img src="docs/assets/demo-preview.png" alt="The media-engine demo page: overview slide" width="860"></a>
+<a href="https://alerios.github.io/rust-media-engine/demo/"><img src="docs/assets/demo-preview.png" alt="The media-engine demo page: overview slide" width="860"></a>
 
-[Three recorded calls](https://alerios.github.io/media-engine/demo/) to an AI booking assistant built with
+[Three recorded calls](https://alerios.github.io/rust-media-engine/demo/) to an AI booking assistant built with
 [voice-jev](https://github.com/alerios/voice-jev): a real Gemini audio decision and Cloudflare TTS, with the call
 videos, stereo audio, decision probabilities, SIP ladders and timings. The page source is in [docs/demo](docs/demo/).
 
@@ -92,7 +92,7 @@ The diagram is drawn by [`docs/assets/isometric/diagrams.py`](docs/assets/isomet
 Linux with Docker. Run the engine and an example app, then call it:
 
 ```bash
-git clone https://github.com/alerios/media-engine
+git clone https://github.com/alerios/rust-media-engine media-engine
 cd media-engine
 cp .env.example .env                       # works as is on one machine
 docker compose -f deploy/compose/docker-compose.yml up --build -d media-engine
@@ -127,7 +127,7 @@ Working and tested: inbound and outbound calls to WebSocket call apps, two-way a
 VAD, anchoring, media forks, handover and the REST API. CI runs unit tests, an echo call, an outbound call, an
 anchoring-and-forks call and both example apps end to end; 27 SIPp scenarios cover hold, session timers, TCP, late
 offer, RTP timeouts, anchoring and forks. A cloud load test held 2,000 concurrent outbound calls on one 32-vCPU server
-([results](https://alerios.github.io/media-engine/demo/#scale)).
+([results](https://alerios.github.io/rust-media-engine/demo/#scale)).
 
 ### Supported and not yet
 
