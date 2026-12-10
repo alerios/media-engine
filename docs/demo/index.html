@@ -1567,33 +1567,33 @@ sequenceDiagram
     </ul></div>
   </div>
   <h3 id="amd-calls">Four recorded answering-machine calls</h3>
-  <p class="lede2">media-engine places each call with <code>POST /v1/calls</code>; a SIPp called party plays a real answer recording, and voice-app's <code>outbound_amd</code> dialogue asks Gemini who answered. The decision only listens to the called party, so the bot's lines are mock TTS: a 440 Hz tone as long as the line (the solid blocks in the bot track). Waveforms and spectrogram are rendered from the packet capture, with SIP and decision events as captions.</p>
+  <p class="lede2">media-engine places each call with <code>POST /v1/calls</code>; a SIPp called party plays a real answer recording, and voice-app's <code>outbound_amd</code> dialogue asks Gemini who answered. The bot's lines are real TTS (Cloudflare Workers AI, Deepgram Aura), at 8 kHz end to end. Waveforms and spectrogram are rendered from the packet capture, with SIP and decision events as captions.</p>
   <div class="tbl"><table style="min-width:560px">
     <tr><th>Answer clip</th><th>Decision (probability)</th><th>Speech end to decision</th><th>Outcome</th></tr>
-    <tr><td><code>person_yes</code></td><td>person (0.93), then yes (0.99)</td><td class="num">923 ms, 744 ms</td><td><code>booked</code></td></tr>
-    <tr><td><code>voicemail</code></td><td>machine (0.82)</td><td class="num">898 ms</td><td><code>voicemail_left</code></td></tr>
-    <tr><td><code>voicemail-after-ringtone</code></td><td>machine (0.79)</td><td class="num">1,309 ms</td><td><code>voicemail_left</code></td></tr>
-    <tr><td><code>screener</code></td><td>screener (0.97), then screener (0.86)</td><td class="num">1,066 ms, 831 ms</td><td><code>screened</code></td></tr>
+    <tr><td><code>person_yes</code></td><td>person (0.92), then yes (0.99)</td><td class="num">1,209 ms, 816 ms</td><td><code>booked</code></td></tr>
+    <tr><td><code>voicemail</code></td><td>machine (0.85)</td><td class="num">953 ms</td><td><code>voicemail_left</code></td></tr>
+    <tr><td><code>voicemail-after-ringtone</code></td><td>machine (0.78)</td><td class="num">993 ms</td><td><code>voicemail_left</code></td></tr>
+    <tr><td><code>screener</code></td><td>screener (0.98), then screener (0.93)</td><td class="num">946 ms, 939 ms</td><td><code>screened</code></td></tr>
   </table></div>
-  <details class="more" open><summary>All four calls back to back <small>demo_amd_all_calls.mp4 · 75 s</small></summary><div class="in">
+  <details class="more" open><summary>All four calls back to back <small>demo_amd_all_calls.mp4 · 73 s</small></summary><div class="in">
     <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_all_calls.mp4"></video>
-      <figcaption>Called party on top (blue), bot below (orange, mock TTS tone). Press play for sound.</figcaption></figure>
+      <figcaption>Called party on top (blue), bot below (orange, real TTS). Press play for sound.</figcaption></figure>
   </div></details>
   <details class="more"><summary>Person → booked <small>demo_amd_person_yes.mp4</small></summary><div class="in">
     <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_person_yes.mp4"></video>
-      <figcaption>who = person 0.93 (923 ms after speech end), then confirm = yes 0.99; booked. 23 s.</figcaption></figure>
+      <figcaption>who = person 0.92 (1,209 ms after speech end), then confirm = yes 0.99 (816 ms); booked. 23 s.</figcaption></figure>
   </div></details>
   <details class="more"><summary>Voicemail → message left <small>demo_amd_voicemail.mp4</small></summary><div class="in">
     <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_voicemail.mp4"></video>
-      <figcaption>who = machine 0.82 (898 ms); the bot waits for the greeting to end and leaves its message. 15 s.</figcaption></figure>
+      <figcaption>who = machine 0.85 (953 ms); the bot waits for the greeting to end and leaves its message. 14 s.</figcaption></figure>
   </div></details>
   <details class="more"><summary>Voicemail after a ringtone → message left <small>demo_amd_voicemail-after-ringtone.mp4</small></summary><div class="in">
     <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_voicemail-after-ringtone.mp4"></video>
-      <figcaption>who = machine 0.79 (1,309 ms). 16 s.</figcaption></figure>
+      <figcaption>who = machine 0.78 (993 ms). 15 s.</figcaption></figure>
   </div></details>
   <details class="more"><summary>Call screener → screened <small>demo_amd_screener.mp4</small></summary><div class="in">
     <figure class="vid"><video controls preload="metadata" playsinline src="media/demo_amd_screener.mp4"></video>
-      <figcaption>who = screener 0.97 (1,066 ms); the bot names itself, the screener answers again: screener 0.86 (831 ms); screened. 21 s.</figcaption></figure>
+      <figcaption>who = screener 0.98 (946 ms); the bot names itself, the screener answers again: screener 0.93 (939 ms); screened. 21 s.</figcaption></figure>
   </div></details>
   <p class="small">These calls used Gemini as the decision model; the load test on slide 11 used Clef-omni on a GPU with the same dialogue, and its evidence files are linked there.</p>
 </section>
@@ -1903,7 +1903,7 @@ SIPP=1 cargo test -p media-engine --test sipp -- --ignored</pre>
     </table></div>
     <p class="small">The raw captures and logs are not published; the excerpts on the call slides come from them.</p>
   </div></details>
-  <div class="foot">media-engine demo · three demo calls recorded 2026-11-30T22:12:01Z; load results 2026-12-09 · rvoip-sip 0.5.1 · scripted SIPp caller on loopback, real Gemini decision, real Cloudflare TTS · <a href="https://github.com/alerios/rust-media-engine">media-engine</a> and <a href="https://github.com/alerios/voice-jev">voice-jev</a> are Apache-2.0.</div>
+  <div class="foot">media-engine demo · three demo calls recorded 2026-11-30T22:12:01Z; four outbound calls recorded 2026-12-10T15:13:11Z; load results 2026-12-09 · rvoip-sip 0.5.1 · scripted SIPp caller on loopback, real Gemini decision, real Cloudflare TTS · <a href="https://github.com/alerios/rust-media-engine">media-engine</a> and <a href="https://github.com/alerios/voice-jev">voice-jev</a> are Apache-2.0.</div>
 </section>
 </main>
 </div>
