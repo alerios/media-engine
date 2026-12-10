@@ -96,6 +96,28 @@ step and record which service saturated first (`pidstat.txt`, `docker_stats.txt`
 - **Pre-EC2 item (required):** the remaining CPU margin must be improved or re-measured on the rig (c7i.xlarge, no co-tenant
   generator) before Pass 1: look at the bridge path and rvoip per-frame work with `perf`/profiling, then re-run this ladder.
 
+## 8 kHz end to end against 16 kHz (laptop, 2026-12-09)
+
+The phone leg is 8 kHz (PCMU/PCMA). With voice-app at 16 kHz the engine upsampled every caller frame for engine VAD and
+downsampled every prompt frame; at 8 kHz neither happens and Silero runs at its native 8 kHz (256-sample chunks).
+
+- Same engine image (both rates supported), same laptop and command; only voice-app's rate differs (voice-jev `main` at
+  16 kHz against its 8 kHz branch). Engine VAD on, mock decision and TTS, `DIALOGUE=confirm_only`, 4 voice-app workers:
+  `NO_BUILD=1 E2E_SIP_PORT=15060 TTS_PROVIDER=mock VOICEAPP_WORKERS=4 bash tests/load/load_ladder.sh --no-stop-at-first-fail mock-confirm-yes 50 100 200`
+- Two rounds, the second in reverse order (8 kHz first). Every step passed with 100% booked, 0 SIP rejects, 0 playout drops.
+- Engine CPU is the mean of `media-engine`'s pidstat samples while all N calls are up (% of one core).
+
+| N | engine CPU 16 kHz (round 1 / 2) | engine CPU 8 kHz (round 1 / 2) | change | engine RSS MB 16k / 8k | voice-app CPU p95 16k / 8k | decision-engine CPU p95 16k / 8k |
+|---|---|---|---|---|---|---|
+| 50 | 43 / 41 | 35 / 35 | **-17%** | 219 / 201 | 13 / 11 | 2 / 3 |
+| 100 | 79 / 77 | 63 / 63 | **-19%** | 263 / 238 | 18 / 17 | 3 / 6 |
+| 200 | 178 / 174 | 131 / 135 | **-24%** | 351 / 304 | 41 / 36 | 7 / 12 |
+
+- Per call the engine went from about 0.8-0.9% of a core to 0.6-0.7%, and the saving grows with load.
+- The Decision Engine now upsamples each clip to 16 kHz once (about 5% of a core more at N=200); speech end to decision
+  p50 rose from 10-11 ms to 12-13 ms with the mock decision.
+- A laptop measurement, not a capacity figure: the load generator and every service share the 14 cores.
+
 ## Earlier run on call-engine with rvoip info logging (FAIL at N=25; superseded, kept with its cause)
 
 Same laptop and command as the current run above, before the default log filter quieted rvoip (call-engine then logged rvoip's
