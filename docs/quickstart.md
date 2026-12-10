@@ -17,7 +17,7 @@ and no `gather`: your app sends PCM and reads DTMF itself. The two examples belo
 Linux with Docker.
 
 ```bash
-git clone https://github.com/alerios/media-engine
+git clone https://github.com/alerios/rust-media-engine media-engine
 cd media-engine
 cp .env.example .env                 # works as is on one machine: SIP on port 5060, advertised as 127.0.0.1, app on :8080
 docker compose -f deploy/compose/docker-compose.yml up --build -d media-engine
